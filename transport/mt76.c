@@ -442,8 +442,13 @@ static int xone_mt76_send_firmware_part(struct xone_mt76 *mt, u32 offset,
 
 		complete = 0xc0000000 | (chunk_len << 16);
 		if (!xone_mt76_poll(mt, MT_FCE_DMA_LEN | MT_VEND_TYPE_CFG,
-				    0xffffffff, complete))
+				    0xffffffff, complete)) {
+			dev_err(mt->dev, "%s: chunk at 0x%x not done: DMA_LEN=0x%08x\n",
+				__func__, offset + pos,
+				xone_mt76_read_register(mt, MT_FCE_DMA_LEN |
+							MT_VEND_TYPE_CFG));
 			return -ETIMEDOUT;
+		}
 	}
 
 	return 0;
@@ -491,6 +496,193 @@ static int xone_mt76_send_firmware(struct xone_mt76 *mt,
 					    dlm_len);
 }
 
+static void xone_mt76_rmw(struct xone_mt76 *mt, u32 addr, u32 clear, u32 set)
+{
+	u32 val = xone_mt76_read_register(mt, addr);
+
+	xone_mt76_write_register(mt, addr, (val & ~clear) | set);
+}
+
+#define XONE_MT_CFG(addr) ((addr) | MT_VEND_TYPE_CFG)
+#define xone_mt76_set(mt, addr, bits) xone_mt76_rmw(mt, addr, 0, bits)
+#define xone_mt76_clear(mt, addr, bits) xone_mt76_rmw(mt, addr, bits, 0)
+
+/* same steps as mainline mt76x2_reset_wlan(dev, true) */
+static void xone_mt76_reset_wlan(struct xone_mt76 *mt)
+{
+	u32 val = xone_mt76_read_register(mt, MT_WLAN_FUN_CTRL);
+
+	val &= ~MT_WLAN_FUN_CTRL_FRC_WL_ANT_SEL;
+
+	if (val & MT_WLAN_FUN_CTRL_WLAN_EN) {
+		xone_mt76_write_register(mt, MT_WLAN_FUN_CTRL,
+					 val | MT_WLAN_FUN_CTRL_WLAN_RESET_RF);
+		udelay(20);
+	}
+
+	xone_mt76_write_register(mt, MT_WLAN_FUN_CTRL, val);
+	udelay(20);
+
+	xone_mt76_write_register(mt, MT_WLAN_FUN_CTRL,
+				 val | MT_WLAN_FUN_CTRL_WLAN_EN |
+				 MT_WLAN_FUN_CTRL_WLAN_CLK_EN);
+	udelay(20);
+}
+
+/* same steps as mainline mt76x2u_power_on_rf() + mt76x2u_power_on_rf_patch() */
+static void xone_mt76_power_on_rf(struct xone_mt76 *mt, int unit)
+{
+	int shift = unit ? 8 : 0;
+
+	/* enable RF BG */
+	xone_mt76_set(mt, XONE_MT_CFG(0x0130), BIT(0) << shift);
+	usleep_range(10, 20);
+
+	/* enable RFDIG LDO/AFE/ABB/ADDA */
+	xone_mt76_set(mt, XONE_MT_CFG(0x0130),
+		      (BIT(1) | BIT(3) | BIT(4) | BIT(5)) << shift);
+	usleep_range(10, 20);
+
+	/* switch RFDIG power to internal LDO */
+	xone_mt76_clear(mt, XONE_MT_CFG(0x0130), BIT(2) << shift);
+	usleep_range(10, 20);
+
+	xone_mt76_set(mt, XONE_MT_CFG(0x0130), BIT(0) | BIT(16));
+	udelay(1);
+
+	xone_mt76_clear(mt, XONE_MT_CFG(0x001c), 0xff);
+	xone_mt76_set(mt, XONE_MT_CFG(0x001c), 0x30);
+
+	xone_mt76_write_register(mt, XONE_MT_CFG(0x0014), 0x484f);
+	udelay(1);
+
+	xone_mt76_set(mt, XONE_MT_CFG(0x0130), BIT(17));
+	usleep_range(150, 200);
+
+	xone_mt76_clear(mt, XONE_MT_CFG(0x0130), BIT(16));
+	usleep_range(50, 100);
+
+	xone_mt76_set(mt, XONE_MT_CFG(0x014c), BIT(19) | BIT(20));
+
+	xone_mt76_set(mt, 0x0530, 0x0f);
+}
+
+/* same steps as mainline mt76x2u_power_on() */
+static void xone_mt76_power_on(struct xone_mt76 *mt)
+{
+	u32 ack = MT_WLAN_MTC_CTRL_STATE_UP | MT_WLAN_MTC_CTRL_PWR_ACK |
+		  MT_WLAN_MTC_CTRL_PWR_ACK_S;
+
+	/* turn on WL MTCMOS */
+	xone_mt76_set(mt, XONE_MT_CFG(0x0148), MT_WLAN_MTC_CTRL_MTCMOS_PWR_UP);
+
+	if (!xone_mt76_poll(mt, XONE_MT_CFG(0x0148), ack, ack))
+		dev_dbg(mt->dev, "%s: no MTCMOS power ack\n", __func__);
+
+	/* power up the BBP/PBF/FCE/TSO memories and pulse their reset */
+	xone_mt76_clear(mt, XONE_MT_CFG(0x0148), 0x7f << 16);
+	usleep_range(10, 20);
+
+	xone_mt76_clear(mt, XONE_MT_CFG(0x0148), 0xf << 24);
+	usleep_range(10, 20);
+
+	xone_mt76_set(mt, XONE_MT_CFG(0x0148), 0xf << 24);
+	xone_mt76_clear(mt, XONE_MT_CFG(0x0148), 0xfff);
+
+	/* turn on AD/DA power down */
+	xone_mt76_clear(mt, XONE_MT_CFG(0x1204), BIT(3));
+
+	/* WLAN function enable */
+	xone_mt76_set(mt, XONE_MT_CFG(0x0080), BIT(0));
+
+	/* release BBP software reset */
+	xone_mt76_clear(mt, XONE_MT_CFG(0x0064), BIT(18));
+
+	xone_mt76_power_on_rf(mt, 0);
+	xone_mt76_power_on_rf(mt, 1);
+}
+
+/* same as mainline mt76x02_wait_for_mac() */
+static int xone_mt76_wait_for_mac(struct xone_mt76 *mt)
+{
+	u32 val;
+	int i;
+
+	for (i = 0; i < 100; i++) {
+		val = xone_mt76_read_register(mt, MT_MAC_CSR0);
+		if (val && val != ~0U)
+			return 0;
+
+		usleep_range(5000, 10000);
+	}
+
+	return -ETIMEDOUT;
+}
+
+#define XONE_MT_DRAIN_LEN 0x10000
+
+/* read and drop what the chip still holds for the host on one endpoint */
+static int xone_mt76_drain_ep(struct xone_mt76 *mt, u8 ep, void *buf,
+			      int *packets)
+{
+	int i, err, actual, total = 0;
+
+	for (i = 0; i < 512; i++) {
+		actual = 0;
+		err = usb_bulk_msg(mt->udev, usb_rcvbulkpipe(mt->udev, ep),
+				   buf, XONE_MT_DRAIN_LEN, &actual, 20);
+		total += actual;
+		if (err)
+			break;
+	}
+
+	*packets += i;
+	return total;
+}
+
+/*
+ * A warm chip still has the old firmware receiving, and nobody read the RX
+ * endpoints since the driver went away: the leftover traffic made the
+ * firmware upload stall (FCE_DMA_LEN never done), after which the dongle
+ * stopped answering on USB until a replug. Stop RX/TX and read it out, as
+ * mainline mt76x2u_mac_stop() waits for the RX queues to drain.
+ */
+static void xone_mt76_quiesce(struct xone_mt76 *mt)
+{
+	int bytes, packets = 0;
+	void *buf;
+
+	xone_mt76_write_register(mt, MT_MAC_SYS_CTRL, 0);
+	msleep(20);
+
+	buf = kmalloc(XONE_MT_DRAIN_LEN, GFP_KERNEL);
+	if (!buf)
+		return;
+
+	bytes = xone_mt76_drain_ep(mt, XONE_MT_EP_IN_WLAN, buf, &packets);
+	bytes += xone_mt76_drain_ep(mt, XONE_MT_EP_IN_CMD, buf, &packets);
+	kfree(buf);
+
+	if (bytes)
+		dev_info(mt->dev,
+			 "%s: read out %d packets (%d bytes) left in the chip\n",
+			 __func__, packets, bytes);
+}
+
+/*
+ * A warm chip keeps its RF state and BBP/PBF/FCE/TSO memories through an MCU
+ * reset. MediaTek's reference driver and mainline mt76x2 reset them at every
+ * probe and resume (mt76x2u_init_hardware()); xone, written from captures of
+ * a cold start, never did.
+ */
+static int xone_mt76_reset_wlan_hw(struct xone_mt76 *mt)
+{
+	xone_mt76_reset_wlan(mt);
+	xone_mt76_power_on(mt);
+
+	return xone_mt76_wait_for_mac(mt);
+}
+
 static int xone_mt76_reset_firmware(struct xone_mt76 *mt)
 {
 	int err;
@@ -519,6 +711,12 @@ int xone_mt76_load_firmware(struct xone_mt76 *mt, const struct firmware *fw)
 
 	if (xone_mt76_read_register(mt, MT_FCE_DMA_ADDR | MT_VEND_TYPE_CFG)) {
 		dev_dbg(mt->dev, "%s: resetting firmware...\n", __func__);
+		xone_mt76_quiesce(mt);
+
+		err = xone_mt76_reset_wlan_hw(mt);
+		if (err)
+			return err;
+
 		err = xone_mt76_reset_firmware(mt);
 		if (err)
 			return err;
