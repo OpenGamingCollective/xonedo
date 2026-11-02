@@ -212,18 +212,77 @@ void xone_mt76_prep_command(struct sk_buff *skb, enum mt76_mcu_cmd cmd)
 			       FIELD_PREP(MT_MCU_MSG_CMD_TYPE, cmd));
 }
 
+/*
+ * Debug experiment: number every MCU command (seq 1..15, like mainline
+ * __mt76x02u_mcu_send_msg()) so the firmware answers it, and track the
+ * answers (xone_mt76_mcu_answer()). Command type 0 (firmware upload chunks,
+ * client packets) keeps seq 0.
+ */
 static int xone_mt76_send_command(struct xone_mt76 *mt, struct sk_buff *skb,
 				  enum mt76_mcu_cmd cmd)
 {
-	int err;
+	int err, seq = 0;
 
-	xone_mt76_prep_command(skb, cmd);
+	if (cmd) {
+		do {
+			seq = atomic_inc_return(&mt->mcu_seq) & 0xf;
+		} while (!seq);
+
+		if (atomic_fetch_or(BIT(seq), &mt->mcu_pending) & BIT(seq)) {
+			mt->mcu_lost++;
+			dev_info_ratelimited(mt->dev,
+					     "xone-fix: MCU command %u (seq %d) never answered\n",
+					     mt->mcu_cmd[seq], seq);
+		}
+
+		mt->mcu_cmd[seq] = cmd;
+		mt->mcu_last_seq = seq;
+		mt->mcu_sent++;
+	}
+
+	if (atomic_inc_return(&mt->mcu_inflight) > 1) {
+		mt->mcu_overlaps++;
+		dev_info_ratelimited(mt->dev,
+				     "xone-fix: MCU command %u sent while another was being sent\n",
+				     cmd);
+	}
+
+	xone_mt76_prep_message(skb, MT_MCU_MSG_TYPE_CMD |
+			       FIELD_PREP(MT_MCU_MSG_PORT, MT_CPU_TX_PORT) |
+			       FIELD_PREP(MT_MCU_MSG_CMD_TYPE, cmd) |
+			       FIELD_PREP(MT_MCU_MSG_CMD_SEQ, seq));
 
 	err = usb_bulk_msg(mt->udev, usb_sndbulkpipe(mt->udev, XONE_MT_EP_OUT),
 			   skb->data, skb->len, NULL, XONE_MT_USB_TIMEOUT);
+	atomic_dec(&mt->mcu_inflight);
 	consume_skb(skb);
 
 	return err;
+}
+
+/* debug: an answer from the firmware to a numbered command */
+void xone_mt76_mcu_answer(struct xone_mt76 *mt, u32 info)
+{
+	u8 seq = FIELD_GET(MT_RX_FCE_INFO_CMD_SEQ, info);
+	u8 evt = FIELD_GET(MT_RX_FCE_INFO_EVT_TYPE, info);
+
+	atomic_andnot(BIT(seq), &mt->mcu_pending);
+	mt->mcu_answered++;
+
+	if (evt) {
+		mt->mcu_errors++;
+		dev_info_ratelimited(mt->dev,
+				     "xone-fix: MCU command %u (seq %d) answered with event %u (0 = done, 1 = error, 2 = retry)\n",
+				     mt->mcu_cmd[seq], seq, evt);
+	}
+}
+
+static void xone_mt76_log_mcu_stats(struct xone_mt76 *mt, const char *when)
+{
+	dev_info(mt->dev,
+		 "xone-fix: MCU stats (%s): sent %u, answered %u, error/retry %u, never answered %u, overlaps %u\n",
+		 when, mt->mcu_sent, mt->mcu_answered, mt->mcu_errors,
+		 mt->mcu_lost, mt->mcu_overlaps);
 }
 
 static int xone_mt76_send_wlan(struct xone_mt76 *mt, struct sk_buff *skb)
@@ -647,7 +706,7 @@ static int xone_mt76_drain_ep(struct xone_mt76 *mt, u8 ep, void *buf,
  * stopped answering on USB until a replug. Stop RX/TX and read it out, as
  * mainline mt76x2u_mac_stop() waits for the RX queues to drain.
  */
-static void xone_mt76_quiesce(struct xone_mt76 *mt)
+static int xone_mt76_quiesce(struct xone_mt76 *mt)
 {
 	int bytes, packets = 0;
 	void *buf;
@@ -657,7 +716,7 @@ static void xone_mt76_quiesce(struct xone_mt76 *mt)
 
 	buf = kmalloc(XONE_MT_DRAIN_LEN, GFP_KERNEL);
 	if (!buf)
-		return;
+		return 0;
 
 	bytes = xone_mt76_drain_ep(mt, XONE_MT_EP_IN_WLAN, buf, &packets);
 	bytes += xone_mt76_drain_ep(mt, XONE_MT_EP_IN_CMD, buf, &packets);
@@ -665,8 +724,12 @@ static void xone_mt76_quiesce(struct xone_mt76 *mt)
 
 	if (bytes)
 		dev_info(mt->dev,
-			 "%s: read out %d packets (%d bytes) left in the chip\n",
-			 __func__, packets, bytes);
+			 "xone-fix: warm start: read out %d packets (%d bytes) of leftover radio data before the firmware upload\n",
+			 packets, bytes);
+	else
+		dev_info(mt->dev, "xone-fix: warm start: no leftover radio data\n");
+
+	return packets;
 }
 
 /*
@@ -704,14 +767,18 @@ static int xone_mt76_reset_firmware(struct xone_mt76 *mt)
 	return 0;
 }
 
-int xone_mt76_load_firmware(struct xone_mt76 *mt, const struct firmware *fw)
+static int __xone_mt76_load_firmware(struct xone_mt76 *mt,
+				     const struct firmware *fw, bool *warm,
+				     u32 *rx_pages, int *leftover)
 {
 	u32 val;
 	int err;
 
 	if (xone_mt76_read_register(mt, MT_FCE_DMA_ADDR | MT_VEND_TYPE_CFG)) {
 		dev_dbg(mt->dev, "%s: resetting firmware...\n", __func__);
-		xone_mt76_quiesce(mt);
+		*warm = true;
+		*rx_pages = xone_mt76_read_register(mt, 0x0a30);
+		*leftover = xone_mt76_quiesce(mt);
 
 		err = xone_mt76_reset_wlan_hw(mt);
 		if (err)
@@ -763,6 +830,31 @@ int xone_mt76_load_firmware(struct xone_mt76 *mt, const struct firmware *fw)
 
 	if (!xone_mt76_poll(mt, MT_FCE_DMA_ADDR | MT_VEND_TYPE_CFG, 0x01, 0x01))
 		err = -ETIMEDOUT;
+
+	return err;
+}
+
+/* debug: one xone-fix line per firmware load (warm/cold, leftover, outcome) */
+int xone_mt76_load_firmware(struct xone_mt76 *mt, const struct firmware *fw)
+{
+	bool warm = false;
+	u32 rx_pages = 0;
+	int leftover = 0, err;
+
+	err = __xone_mt76_load_firmware(mt, fw, &warm, &rx_pages, &leftover);
+
+	if (warm && !err)
+		dev_info(mt->dev, "xone-fix: warm start: fresh firmware uploaded\n");
+
+	if (warm)
+		dev_info(mt->dev,
+			 "xone-fix: firmware load attempt %d: warm rx_pages=0x%x leftover=%d pkts -> %s (%d)\n",
+			 mt->fw_attempt, rx_pages, leftover,
+			 err ? "FAILED" : "ok", err);
+	else
+		dev_info(mt->dev,
+			 "xone-fix: firmware load attempt %d: cold -> %s (%d)\n",
+			 mt->fw_attempt, err ? "FAILED" : "ok", err);
 
 	return err;
 }
@@ -1160,6 +1252,28 @@ static u16 xone_mt76_get_chip_id(struct xone_mt76 *mt)
 	return (id[1] << 8) | id[2];
 }
 
+#define XONE_MT_CLIENT_SLOTS 17	/* client wcid 1..16, plus 0 (firmware uses wcid - 1) */
+
+/* debug: which WCID slots hold an address, and their attributes */
+void xone_mt76_log_client_slots(struct xone_mt76 *mt)
+{
+	u32 lo, hi;
+	int i;
+
+	for (i = 0; i < XONE_MT_CLIENT_SLOTS; i++) {
+		lo = xone_mt76_read_register(mt, MT_WCID_ADDR(i));
+		hi = xone_mt76_read_register(mt, MT_WCID_ADDR(i) + 4) & 0xffff;
+		if (!lo && !hi)
+			continue;
+
+		dev_info(mt->dev,
+			 "xone-fix: chip slot %d: address %02x:%02x:%02x:%02x:%02x:%02x attr=0x%08x\n",
+			 i, lo & 0xff, (lo >> 8) & 0xff, (lo >> 16) & 0xff,
+			 lo >> 24, hi & 0xff, hi >> 8,
+			 xone_mt76_read_register(mt, MT_WCID_ATTR(i)));
+	}
+}
+
 void xone_mt76_stop_rx(struct xone_mt76 *mt)
 {
 	xone_mt76_write_register(mt, MT_MAC_SYS_CTRL, 0);
@@ -1416,7 +1530,9 @@ static bool xone_mt76_client_addr_is(struct xone_mt76 *mt, u8 wcid,
 static int xone_mt76_write_client_addr(struct xone_mt76 *mt, u8 wcid,
 				       u8 *addr)
 {
+	bool landed;
 	int try, i, err;
+	u8 seq;
 
 	for (try = 1; try <= 3; try++) {
 		err = xone_mt76_write_burst(mt, MT_WCID_ADDR(wcid), addr,
@@ -1424,15 +1540,27 @@ static int xone_mt76_write_client_addr(struct xone_mt76 *mt, u8 wcid,
 		if (err)
 			return err;
 
-		for (i = 0; i < 5; i++) {
-			if (xone_mt76_client_addr_is(mt, wcid, addr)) {
-				if (try > 1)
-					dev_info(mt->dev,
-						 "%s: wcid %d address landed on write %d\n",
-						 __func__, wcid, try);
-				return 0;
-			}
-			usleep_range(2000, 4000);
+		seq = mt->mcu_last_seq;
+		landed = false;
+		for (i = 0; i < 5 && !landed; i++) {
+			landed = xone_mt76_client_addr_is(mt, wcid, addr);
+			if (!landed)
+				usleep_range(2000, 4000);
+		}
+
+		dev_info(mt->dev,
+			 "xone-fix: wcid %d address write %d (seq %d): answered=%s landed=%s\n",
+			 wcid, try, seq,
+			 atomic_read(&mt->mcu_pending) & BIT(seq) ? "no" : "yes",
+			 landed ? "yes" : "no");
+		xone_mt76_log_mcu_stats(mt, "address write");
+
+		if (landed) {
+			if (try > 1)
+				dev_info(mt->dev,
+					 "%s: wcid %d address landed on write %d\n",
+					 __func__, wcid, try);
+			return 0;
 		}
 	}
 

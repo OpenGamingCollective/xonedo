@@ -61,6 +61,8 @@ struct xone_dongle_client {
 	bool encryption_enabled;
 	int assoc_retries;
 	bool connected;
+	/* debug: logged with the client's first data */
+	unsigned long assoc_time;
 
 	struct gip_adapter *adapter;
 };
@@ -580,6 +582,13 @@ static int xone_dongle_add_client(struct xone_dongle *dongle, u8 *addr)
 		if (!client || !ether_addr_equal(client->address, addr))
 			continue;
 
+		dev_info(dongle->mt.dev,
+			 "xone-fix: controller %pM asked to connect again (retry %d, %u ms after its first request)\n",
+			 addr, client->assoc_retries + 1,
+			 jiffies_to_msecs(jiffies - client->assoc_time));
+		if (!client->assoc_retries)
+			xone_mt76_log_client_slots(&dongle->mt);
+
 		/* safety net for anything else that leaves a client stuck */
 		if (++client->assoc_retries == 3 &&
 		    xone_dongle_self_reset(dongle, "client still can't connect"))
@@ -596,6 +605,8 @@ static int xone_dongle_add_client(struct xone_dongle *dongle, u8 *addr)
 	client = xone_dongle_create_client(dongle, addr);
 	if (IS_ERR(client))
 		return PTR_ERR(client);
+
+	client->assoc_time = jiffies;
 
 	err = xone_mt76_associate_client(&dongle->mt, client->wcid, addr);
 	if (err) {
@@ -782,6 +793,13 @@ static int xone_dongle_handle_qos_data(struct xone_dongle *dongle,
 		 */
 		if (dongle->pairing)
 			dongle->last_wlan_rx = jiffies;
+		if (!client->connected)
+			dev_info(dongle->mt.dev,
+				 "xone-fix: controller %pM answered %u ms after its first request (retries %d, on channel %u)\n",
+				 client->address,
+				 jiffies_to_msecs(jiffies - client->assoc_time),
+				 client->assoc_retries,
+				 dongle->mt.channel ? dongle->mt.channel->index : 0);
 		client->connected = true;
 		err = gip_process_buffer(client->adapter, skb->data, skb->len);
 	}
@@ -906,6 +924,46 @@ static int xone_dongle_handle_loss(struct xone_dongle *dongle,
 	return xone_dongle_handle_disassociation(dongle, wcid);
 }
 
+/*
+ * Debug: frames from one of our controllers that the chip did not match to
+ * its WCID (tag 0xff or a free slot), so xone drops them silently. This is how
+ * the missing WCID table address was found. Frames tagged with the
+ * controller's slot (idle QoS-null, probe requests) are normal and not logged.
+ */
+static void xone_dongle_log_dropped(struct xone_dongle *dongle,
+				    struct ieee80211_hdr_3addr *hdr, u16 type,
+				    u8 wcid)
+{
+	u16 kind = type & (IEEE80211_FCTL_FTYPE | IEEE80211_FCTL_STYPE);
+	unsigned long flags;
+	int i;
+
+	switch (kind) {
+	case IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ASSOC_REQ:
+	case IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_DISASSOC:
+	case IEEE80211_FTYPE_MGMT | XONE_MT_WLAN_RESERVED:
+		return;
+	}
+
+	/* lockless pre-check: the common case (a known slot) costs nothing */
+	if (wcid && wcid <= XONE_DONGLE_MAX_CLIENTS && dongle->clients[wcid - 1])
+		return;
+
+	spin_lock_irqsave(&dongle->clients_lock, flags);
+
+	for (i = 0; i < XONE_DONGLE_MAX_CLIENTS; i++) {
+		if (dongle->clients[i] &&
+		    ether_addr_equal(dongle->clients[i]->address, hdr->addr2)) {
+			dev_info_ratelimited(dongle->mt.dev,
+					     "xone-fix: dropped frame from controller %pM: type 0x%04x, chip slot %u (driver slot %d)\n",
+					     hdr->addr2, kind, wcid, i + 1);
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&dongle->clients_lock, flags);
+}
+
 static int xone_dongle_process_frame(struct xone_dongle *dongle,
 				     struct sk_buff *skb,
 				     unsigned int hdr_len, u8 wcid)
@@ -928,6 +986,8 @@ static int xone_dongle_process_frame(struct xone_dongle *dongle,
 
 	skb_pull(skb, hdr_len);
 	type = le16_to_cpu(hdr->frame_control);
+
+	xone_dongle_log_dropped(dongle, hdr, type, wcid);
 
 	switch (type & (IEEE80211_FCTL_FTYPE | IEEE80211_FCTL_STYPE)) {
 	case IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA:
@@ -1001,6 +1061,19 @@ static int xone_dongle_process_message(struct xone_dongle *dongle,
 
 	info = get_unaligned_le32(skb->data);
 	port = FIELD_GET(MT_RX_FCE_INFO_D_PORT, info);
+
+	/* debug: answers to numbered MCU commands (mainline: EVT_CMD_DONE etc.) */
+	if (port == MT_CPU_RX_PORT && FIELD_GET(MT_RX_FCE_INFO_CMD_SEQ, info) &&
+	    FIELD_GET(MT_RX_FCE_INFO_EVT_TYPE, info) <= 2) {
+		if (dongle->mt.mcu_raw_logged < 8) {
+			dongle->mt.mcu_raw_logged++;
+			dev_info(dongle->mt.dev,
+				 "xone-fix: MCU answer header 0x%08x (len %u)\n",
+				 info, skb->len);
+		}
+		xone_mt76_mcu_answer(&dongle->mt, info);
+		return 0;
+	}
 
 	/* ignore command reponses */
 	if (FIELD_GET(MT_RX_FCE_INFO_CMD_SEQ, info) == 0x01)
@@ -1213,9 +1286,12 @@ static void xone_dongle_fw_load(struct work_struct *work)
 
 
 	for (int i = 0; i < 5; ++i) {
+		mt->fw_attempt = i + 1;
 		err = xone_mt76_load_firmware(mt, fw);
 		if (!err)
 			break;
+		dev_warn(mt->dev, "xone-fix: firmware load attempt %d failed: %d\n",
+			 i + 1, err);
 		ssleep(1);
 	}
 	release_firmware(fw);
@@ -1325,6 +1401,7 @@ static void xone_dongle_stop_rx(struct xone_dongle *dongle)
 		return;
 
 	xone_mt76_stop_rx(&dongle->mt);
+	dev_info(dongle->mt.dev, "xone-fix: unload: radio receive stopped\n");
 }
 
 static int xone_dongle_power_off_clients(struct xone_dongle *dongle)
