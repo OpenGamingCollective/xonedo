@@ -36,7 +36,11 @@
 #include <linux/if_ether.h>
 #include <linux/if_arp.h>
 #include <linux/usb.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
 #include <linux/unaligned.h>
+#else
+#include <asm/unaligned.h>
+#endif
 #include <linux/ktime.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
@@ -828,6 +832,26 @@ out:
 		mtnet_send_null(addr2);
 }
 
+/*
+ * skb_unshare() was removed in 7.4. Open-code it so the same code builds on
+ * every kernel: take a private copy of a cloned skb before writing to it.
+ */
+static struct sk_buff *mtnet_skb_unshare(struct sk_buff *skb, gfp_t pri)
+{
+	struct sk_buff *nskb;
+
+	if (!skb_cloned(skb))
+		return skb;
+
+	nskb = skb_copy(skb, pri);
+	if (likely(nskb))
+		consume_skb(skb);
+	else
+		kfree_skb(skb);
+
+	return nskb;
+}
+
 static int mtnet_rx(struct sk_buff *skb, struct net_device *dev, struct packet_type *pt,
 		    struct net_device *orig)
 {
@@ -837,7 +861,7 @@ static int mtnet_rx(struct sk_buff *skb, struct net_device *dev, struct packet_t
 
 	if (!READ_ONCE(mtnet.running))
 		goto drop;
-	skb = skb_unshare(skb, GFP_ATOMIC);
+	skb = mtnet_skb_unshare(skb, GFP_ATOMIC);
 	if (!skb)
 		return NET_RX_DROP;
 	/* Monitor frames arrive with the radiotap header at the MAC header */

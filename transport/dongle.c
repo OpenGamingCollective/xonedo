@@ -1751,7 +1751,10 @@ static struct usb_driver xone_dongle_driver = {
 	.reset_resume = xone_dongle_reset_resume,
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
+/* 6.6.157 backported the drvwrap removal from 6.8 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 157) || \
+	(LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0) && \
+	 LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0))
 	.drvwrap.driver.shutdown = xone_dongle_shutdown,
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 	.driver.shutdown = xone_dongle_shutdown,
