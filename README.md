@@ -63,7 +63,8 @@ The new Xbox Wireless Dongle (`045e:02fe`) runs on the kernel's `mt76x2u` driver
 and the dongle is ready once it's replugged.
 
 The old dongle (`045e:02e6`) and the built-in dongles (`045e:02f9` and `045e:091e`) don't run on `mt76x2u`, so they
-use the `xone_dongle` module and Microsoft's firmware (see *Dongles that need Microsoft's firmware*).
+use the `xone_dongle` module and Microsoft's firmware, which `make install` downloads too (see *Dongles that need
+Microsoft's firmware*).
 
 The dongle's button and LED work as usual: press the button to start pairing, and the LED blinks while pairing, stays
 on while a controller is connected, and is off otherwise.
@@ -113,7 +114,10 @@ Known limits:
 ### Dongles that need Microsoft's firmware
 
 The `xone_dongle` module drives the old and built-in dongles with Microsoft's firmware. The firmware can't be
-redistributed, so it's downloaded from Microsoft, under Microsoft's Terms of Use, and needs `curl` and `bsdtar`:
+redistributed, so it's downloaded from Microsoft, under Microsoft's
+[Terms of Use](https://www.microsoft.com/en-us/legal/terms-of-use), and needs `curl` and `bsdtar`. `make install`
+downloads it into `/lib/firmware` (as `xone_dongle_<PID>.bin`) and skips files that are already there. To download it
+without reinstalling the driver, run:
 
 ```shell
 sudo ./install/firmware.sh
@@ -174,7 +178,8 @@ make clean
 
 - Linux (kernel 5.13+ and headers)
 - DKMS
-- iw (to set up the wireless dongle)
+- iw (to set up the new wireless dongle)
+- curl and bsdtar (to download Microsoft's firmware for the old and built-in dongles)
 - For SecureBoot-enabled systems see [SecureBoot dkms guide](https://github.com/dell/dkms#secure-boot)
 
 ### Guide
@@ -184,15 +189,18 @@ make clean
 2. Clone the repository:
 
 ```
-git clone https://github.com/dlundqvist/xone
+git clone https://github.com/jeanbottein/xonedo
 ```
 
-3. Install `xone`:
+3. Install `xonedo`:
 
 ```
-cd xone
+cd xonedo
 sudo make install
 ```
+
+By installing you accept Microsoft's [Terms of Use](https://www.microsoft.com/en-us/legal/terms-of-use) for the dongle
+firmware that `make install` downloads.
 
 **NOTE:** You can use the `install-debug` target instead to enable debug logging.
 
@@ -218,8 +226,11 @@ passwd deck
 ```
 Run installation script
 ```bash
-sudo sh -c "$(curl -fsSL https://raw.githubusercontent.com/dlundqvist/xone/master/install/steam-deck-install.sh)"
+sudo sh -c "$(curl -fsSL https://raw.githubusercontent.com/jeanbottein/xonedo/master/install/steam-deck-install.sh)"
 ```
+> [!NOTE]
+> This script builds the `xone-dkms` and `xone-dongle-firmware` packages from the AUR, so it installs upstream `xone`,
+> not this fork's driver.
 #### Uninstall:
 ```bash
 sudo pacman -Rcns xone-dkms
