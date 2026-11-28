@@ -264,33 +264,39 @@ static int xone_dongle_submit_buffer(struct gip_adapter *adap,
 				     struct gip_adapter_buffer *buf)
 {
 	struct xone_dongle_client *client = dev_get_drvdata(&adap->dev);
-	struct xone_dongle_skb_cb *cb;
 	struct sk_buff *skb = buf->context;
+	/* the skb (and its cb) may be freed below, so keep the URB pointer */
+	struct urb *urb = ((struct xone_dongle_skb_cb *)skb->cb)->urb;
 	int err;
 
 	skb_put(skb, buf->length);
 
-	if (buf->type == GIP_BUF_DATA)
+	if (buf->type == GIP_BUF_DATA) {
 		xone_dongle_prep_packet(client, skb, XONE_DONGLE_QUEUE_DATA);
-	else if (buf->type == GIP_BUF_AUDIO)
+	} else if (buf->type == GIP_BUF_AUDIO) {
 		xone_dongle_prep_packet(client, skb, XONE_DONGLE_QUEUE_AUDIO);
-	else
-		return -EINVAL;
-
-	cb = (struct xone_dongle_skb_cb *)skb->cb;
-	cb->urb->context = skb;
-	cb->urb->transfer_buffer = skb->data;
-	cb->urb->transfer_buffer_length = skb->len;
-	usb_anchor_urb(cb->urb, &client->dongle->urbs_out_busy);
-
-	err = usb_submit_urb(cb->urb, GFP_ATOMIC);
-	if (err) {
-		usb_unanchor_urb(cb->urb);
-		usb_anchor_urb(cb->urb, &client->dongle->urbs_out_idle);
-		dev_kfree_skb_any(skb);
+	} else {
+		err = -EINVAL;
+		goto err_release;
 	}
 
-	usb_free_urb(cb->urb);
+	urb->context = skb;
+	urb->transfer_buffer = skb->data;
+	urb->transfer_buffer_length = skb->len;
+	usb_anchor_urb(urb, &client->dongle->urbs_out_busy);
+
+	err = usb_submit_urb(urb, GFP_ATOMIC);
+	if (!err)
+		goto out;
+
+	usb_unanchor_urb(urb);
+
+err_release:
+	usb_anchor_urb(urb, &client->dongle->urbs_out_idle);
+	dev_kfree_skb_any(skb);
+
+out:
+	usb_free_urb(urb);
 
 	return err;
 }
