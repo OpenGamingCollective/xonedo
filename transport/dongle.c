@@ -1649,73 +1649,16 @@ static void xone_dongle_shutdown(struct usb_interface *intf)
 	xone_dongle_stop_rx(dongle);
 }
 
-static int xone_dongle_pre_reset(struct usb_interface *intf)
+/*
+ * A USB reset wipes the firmware: its client table and pairing mode are
+ * gone. Forget ours too, or init's "enable pairing" is a no-op (no timeout,
+ * the LED blinks for good) and clients that don't come back stay as ghosts.
+ */
+static void xone_dongle_forget_firmware_state(struct xone_dongle *dongle)
 {
-	struct xone_dongle *dongle = usb_get_intfdata(intf);
-	struct urb *urb;
-
-	pr_debug("%s", __func__);
-
-	/* For reset during probe */
-	if (!dongle)
-		return 0;
-
-	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
-		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
-
-	cancel_delayed_work_sync(&dongle->pairing_work);
-	cancel_delayed_work_sync(&dongle->pairing_scan_work);
-	WRITE_ONCE(dongle->mt.mcu_answers, false);
-	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
-	usb_kill_anchored_urbs(&dongle->urbs_out_busy);
-
-	while ((urb = usb_get_from_anchor(&dongle->urbs_out_idle)))
-		usb_free_urb(urb);
-
-	while ((urb = usb_get_from_anchor(&dongle->urbs_in_idle))) {
-		usb_free_coherent(urb->dev, urb->transfer_buffer_length,
-				  urb->transfer_buffer, urb->transfer_dma);
-		usb_free_urb(urb);
-	}
-
-	return 0;
-}
-
-static int xone_dongle_post_reset(struct usb_interface *intf)
-{
-	struct xone_dongle *dongle = usb_get_intfdata(intf);
-
-	pr_debug("%s", __func__);
-
-	/* For reset during probe */
-	if (!dongle)
-		return 0;
-
-	pr_debug("%s: Re-initializing dongle after reset", __func__);
-	return xone_dongle_init(dongle);
-}
-
-static int xone_dongle_reset_resume(struct usb_interface *intf)
-{
-	struct xone_dongle *dongle = usb_get_intfdata(intf);
 	struct xone_dongle_client *client;
 	struct urb *urb;
 	int i;
-
-	pr_debug("%s", __func__);
-
-	/*
-	 * The kernel already reset the USB device before calling
-	 * reset_resume — a second usb_reset_device() is redundant and
-	 * can leave the XHCI port in a bad state (the same class of bug
-	 * as the former usb_reset_device() call in probe).
-	 *
-	 * Instead, clean up all stale state and reinitialize from scratch.
-	 * This also ensures old GIP adapters are destroyed so the
-	 * reconnecting controller gets a fresh input device.
-	 */
-	if (dongle->fw_state < XONE_DONGLE_FW_STATE_ERROR)
-		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
 
 	WRITE_ONCE(dongle->mt.mcu_answers, false);
 	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
@@ -1750,9 +1693,64 @@ static int xone_dongle_reset_resume(struct usb_interface *intf)
 		usb_free_urb(urb);
 	}
 
+	atomic_set(&dongle->mt.mcu_pending, 0);
 	dongle->pairing = false;
 	dongle->pairing_scan_idx = 0;
 	dongle->last_wlan_rx = 0;
+}
+
+static int xone_dongle_pre_reset(struct usb_interface *intf)
+{
+	struct xone_dongle *dongle = usb_get_intfdata(intf);
+
+	pr_debug("%s", __func__);
+
+	/* For reset during probe */
+	if (!dongle)
+		return 0;
+
+	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
+		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
+
+	xone_dongle_forget_firmware_state(dongle);
+
+	return 0;
+}
+
+static int xone_dongle_post_reset(struct usb_interface *intf)
+{
+	struct xone_dongle *dongle = usb_get_intfdata(intf);
+
+	pr_debug("%s", __func__);
+
+	/* For reset during probe */
+	if (!dongle)
+		return 0;
+
+	pr_debug("%s: Re-initializing dongle after reset", __func__);
+	return xone_dongle_init(dongle);
+}
+
+static int xone_dongle_reset_resume(struct usb_interface *intf)
+{
+	struct xone_dongle *dongle = usb_get_intfdata(intf);
+
+	pr_debug("%s", __func__);
+
+	/*
+	 * The kernel already reset the USB device before calling
+	 * reset_resume — a second usb_reset_device() is redundant and
+	 * can leave the XHCI port in a bad state (the same class of bug
+	 * as the former usb_reset_device() call in probe).
+	 *
+	 * Instead, clean up all stale state and reinitialize from scratch.
+	 * This also ensures old GIP adapters are destroyed so the
+	 * reconnecting controller gets a fresh input device.
+	 */
+	if (dongle->fw_state < XONE_DONGLE_FW_STATE_ERROR)
+		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
+
+	xone_dongle_forget_firmware_state(dongle);
 
 	return xone_dongle_init(dongle);
 }
