@@ -18,3 +18,6 @@ make -C tests/fuzz run FUZZ_TIME=600
 Sanity check: built against the code before the 2026-11 review fixes, `fuzz_gip` finds the
 `firmware_versions` double free and `fuzz_headset_capture` the capture-buffer overflow within minutes.
 The first run on the fixed code also found an unaligned 16-bit read in `gip_parse_classes()`.
+
+CI (`.github/workflows/test.yaml`) runs each fuzzer for 2 minutes on every push and pull request, keeping a
+growing corpus per fuzzer in the Actions cache. Crashing inputs are uploaded as a `crashes-<fuzzer>` artifact.

@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   build:
-    name: 'Build'
+    name: 'Build (Ubuntu 24.04 kernel)'
     runs-on: 'ubuntu-24.04'
     steps:
       - name: 'Install generic kernel headers with ALSA support'
@@ -30,3 +30,94 @@ jobs:
           KDIR="$(ls -d /usr/src/linux-headers-*-generic | sort -V | tail -n1)"
           echo "Building against $KDIR"
           make -C "$KDIR" M="$PWD" modules
+
+  # Every kernel series from 6.5 to 7.4, newest point release (or newest -rc
+  # for a series not released yet), from Ubuntu's mainline kernel builds.
+  # Built with the kernel's own GCC major version and -Werror.
+  kernels:
+    name: 'Build (Linux ${{ matrix.kernel }})'
+    runs-on: 'ubuntu-24.04'
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel:
+          - '6.5'
+          - '6.6'
+          - '6.7'
+          - '6.8'
+          - '6.9'
+          - '6.10'
+          - '6.11'
+          - '6.12'
+          - '6.13'
+          - '6.14'
+          - '6.15'
+          - '6.16'
+          - '6.17'
+          - '6.18'
+          - '6.19'
+          - '7.0'
+          - '7.1'
+          - '7.2'
+          - '7.3'
+          - '7.4'
+    steps:
+      - name: 'Checkout'
+        uses: 'actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0' # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: 'Install GCC 14'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14
+
+      - name: 'Build'
+        run: .github/scripts/build-against.sh "${{ matrix.kernel }}" "$RUNNER_TEMP/headers"
+
+  fuzz:
+    name: 'Fuzz (${{ matrix.fuzzer }})'
+    runs-on: 'ubuntu-24.04'
+    strategy:
+      fail-fast: false
+      matrix:
+        fuzzer:
+          - 'fuzz_gip'
+          - 'fuzz_headset_capture'
+    steps:
+      - name: 'Checkout'
+        uses: 'actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0' # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: 'Install clang with libFuzzer'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 libclang-rt-18-dev libstdc++-14-dev
+
+      - name: 'Build fuzzers'
+        run: make -C tests/fuzz CC=clang-18 ${{ matrix.fuzzer }}
+
+      # Grow one corpus per fuzzer across runs, so each short run starts from
+      # the coverage earlier runs reached.
+      - name: 'Restore corpus'
+        uses: 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' # v6.1.0
+        with:
+          path: 'tests/fuzz/corpus/${{ matrix.fuzzer }}'
+          key: 'fuzz-corpus-${{ matrix.fuzzer }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          restore-keys: 'fuzz-corpus-${{ matrix.fuzzer }}-'
+
+      - name: 'Fuzz for 2 minutes'
+        working-directory: 'tests/fuzz'
+        run: |
+          mkdir -p "corpus/${{ matrix.fuzzer }}" artifacts
+          "./${{ matrix.fuzzer }}" -max_total_time=120 -max_len=4096 \
+            -artifact_prefix=artifacts/ "corpus/${{ matrix.fuzzer }}"
+
+      - name: 'Upload crashing inputs'
+        if: failure()
+        uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
+        with:
+          name: 'crashes-${{ matrix.fuzzer }}'
+          path: 'tests/fuzz/artifacts/'
+          if-no-files-found: 'ignore'
