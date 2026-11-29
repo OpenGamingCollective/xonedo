@@ -327,10 +327,19 @@ If `xone` is not being loaded automatically you might have to reboot your system
 - `Direct firmware load for xone_dongle_02fe.bin failed with error -2`
     - An old or built-in dongle is in use but Microsoft's firmware isn't installed. Download it (see *Dongles that need
       Microsoft's firmware*).
+    - If the firmware is installed and this still shows up at boot, the `xone` modules were probably put in the
+      initramfs without the firmware (seen with dracut on Ubuntu). Keep them out of it, for example with
+      `omit_drivers+=" xone_.* "` in `/etc/dracut.conf.d/xone.conf`, then rebuild the initramfs.
 
 ### Input issues
 
 You can use `evtest` and `fftest` to check the input and force feedback functionality of your devices.
+
+To turn off rumble on every gamepad, load `xone_gip_gamepad` with `disable_rumble=Y`:
+
+```
+echo 'options xone_gip_gamepad disable_rumble=Y' | sudo tee /etc/modprobe.d/xone-no-rumble.conf
+```
 
 ### Other problems
 
