@@ -451,7 +451,7 @@ static int gip_gamepad_op_input(struct gip_client *client, void *data, u32 len)
 
 	/* delay rumble to work around firmware bug */
 	if (!rumble->stopped && !timer_pending(&rumble->timer) &&
-	    trigger_rumble_mode == 1)
+	    trigger_rumble_mode == 1 && !disable_rumble)
 		mod_timer(&rumble->timer, rumble->last + GIP_GP_RUMBLE_TRIGGER_DELAY);
 
 	spin_unlock_irqrestore(&rumble->lock, flags);
