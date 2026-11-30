@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# xone-debug-run.sh: run the fixes in main that were built but never run,
+# xone-debug-run.sh: run the driver's fixes under a debug kernel,
 # under Fedora's kernel-debug (KASAN, lockdep), with the 045e:02e6 dongle.
 #
-# Run as root inside the debug-kernel VM, from a xonedo checkout of main:
+# Run as root inside the debug-kernel VM, from a xonedo checkout of master:
 #     sudo ./xone-debug-run.sh /path/to/xonedo
 # Only some steps:   sudo STEPS="2 5" ./xone-debug-run.sh /path/to/xonedo
 # Skip the build:    sudo SKIP_BUILD=1 ./xone-debug-run.sh /path/to/xonedo
 #
-# Steps (see TEST-PLAN.md):
-#   1  fresh load + 5 warm reloads, no controller          54a636d
-#   2  three controller connections (auth)                  3c2d5a7 b016a89 54a636d
-#   3  rumble, then switch-off three ways                   d0083aa, remove path, 54a636d
-#   4  module reload while the controller rumbles           destroy path, 54a636d
-#   5  forced self-reset (USB reset, same callbacks)        9d099db 54a636d
+# Steps (see README.md):
+#   1  fresh load + 5 warm reloads, no controller          confirmed MCU commands
+#   2  three controller connections (auth)                  auth transcript export, MCU commands
+#   3  rumble, then switch-off three ways                   rumble timer, remove path
+#   4  module reload while the controller rumbles           destroy path
+#   5  forced self-reset (USB reset, same callbacks)        reset forgets clients and pairing
 #   6  final unload with the controller on, kmemleak scan
 #
 # Everything ends up in one folder and one .tar.gz to send back.
@@ -149,8 +149,12 @@ lsusb -d 045e:02e6 >/dev/null || die "no 045e:02e6 dongle on USB (plug it in on 
 	die "mt76x2u has the dongle: blacklist it (install/modprobe.conf), reboot, replug"
 
 cd "$REPO" || die "no repo at $REPO"
-for c in b016a89 3c2d5a7 9d099db 54a636d d0083aa 4b0283d 90dadc7; do
-	git merge-base --is-ancestor "$c" HEAD 2>/dev/null || die "HEAD $(git rev-parse --short HEAD) doesn't contain $c: check out main"
+# The fixes this run is for, checked by their code (commit IDs change when history is cleaned up).
+for marker in "crypto_shash_statesize:auth/crypto.c" "GFP_ATOMIC:auth/crypto.c" \
+	"xone_dongle_forget_firmware_state:transport/dongle.c" "mcu_wait_seq:transport/mt76.c" \
+	"gip_notify_authenticated:bus/protocol.c"; do
+	grep -q "${marker%%:*}" "${marker#*:}" 2>/dev/null ||
+		die "${marker#*:} has no ${marker%%:*}: check out master"
 done
 { echo "repo HEAD: $(git rev-parse --short HEAD) $(git log -1 --format=%s)"; git status --short; uname -a; cat /proc/cmdline; lsusb -d 045e:; } > "$OUT/env.txt"
 if [[ -z ${SKIP_BUILD:-} ]]; then
@@ -263,7 +267,7 @@ if [[ " $STEPS " == *" 5 "* ]]; then
 	mods_ready || die "dongle not ready"
 	echo -1 > "$(dongle_if)/poweroff" 2>/dev/null; wait_for 15 "controller gone" pad_down
 
-	begin 5a "reset while pairing: pairing must time out afterwards (9d099db)"
+	begin 5a "reset while pairing: pairing must time out afterwards (reset forgets pairing)"
 	echo "   waiting for the load's own pairing window to end (up to 70 s)"
 	wait_for 70 "pairing off" pairing_off
 	echo 1 > "$(dongle_if)/pairing"
@@ -278,7 +282,7 @@ if [[ " $STEPS " == *" 5 "* ]]; then
 			LED=$(yesno "Has the dongle's LED stopped blinking (off)?")
 			check "$([[ $LED == y* ]] || echo 'pairing off in sysfs but you saw the LED still on/blinking')"
 		else
-			check "pairing still on 80 s after the reset: the pre-9d099db bug"
+			check "pairing still on 80 s after the reset: the bug the reset fix removed"
 		fi
 	else check "firmware not ready after the USB reset (if every command answers -121/-71: qemu, replug on the host and rerun STEPS=5)"; fi
 

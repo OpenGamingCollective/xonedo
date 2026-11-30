@@ -5,7 +5,7 @@
  *   xone-test-helper rumble /dev/input/eventN MS
  *       Rumble at full strength for MS milliseconds. The effect is re-uploaded
  *       and replayed every 20 ms with a changing strength, so the driver's
- *       rumble timer keeps being re-armed (the path of d0083aa) while the
+ *       rumble timer keeps being re-armed (the rumble-timer-after-remove fix) while the
  *       controller is switched off under it. Exits 0 when the time is up or
  *       the controller went away (ENODEV), 1 on any other error.
  *

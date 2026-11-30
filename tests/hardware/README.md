@@ -1,17 +1,17 @@
 # Debug-kernel run
 
 Goal: run, under Fedora's `kernel-debug` (KASAN, lockdep, atomic-sleep and timer-object checks), the fixes in
-`main` that were built but never run, with the `045e:02e6` dongle and the Elite Series 1 pad.
+`master`, with the `045e:02e6` dongle and the Elite Series 1 pad.
 
-| Commit | What it fixes | Exercised by | Pass looks like |
+| Fix | What it fixes | Exercised by | Pass looks like |
 |---|---|---|---|
-| `3c2d5a7` auth: GFP_ATOMIC in the transcript export | lockdep "inconsistent lock state (fs_reclaim)" on the 1st connection | step 2 (3 connections), and every later connection | no lockdep report at any connection |
-| `b016a89` auth: export buffer sized with `statesize` | KASAN slab-out-of-bounds in `__crypto_sha256_export` on the 2nd connection | step 2 | no KASAN report at connections 2 and 3 |
-| `54a636d` confirmed MCU commands (mutex + wait + resend) | sleeps while sending firmware commands, so any atomic caller would be a bug | every step: firmware init (1, 4, 5), set key (2), remove client and LED (3), pairing (5) | no "sleeping function called from invalid context", no lockdep; `failed` stays 0 in the MCU stats line |
-| `9d099db` reset forgets clients and pairing | after a self-reset: pairing on forever (LED blinking), ghost client slots | step 5 (USB reset: same `pre_reset`/`post_reset` as the self-reset) | 5a: pairing off ~60 s after the reset; 5b: 0 slots right after, 1 pad after reconnect; 5c: nothing left, LED off; 5d: no report when resetting mid-load |
-| `d0083aa` rumble timer after remove | rumble re-arming a timer on a freed gamepad | steps 3 and 4 | no ODEBUG / KASAN use-after-free |
-| `90dadc7` auth callback under `drv_lock` | auth finishing while the driver unbinds | every connection takes the lock (steps 2 to 5); the race itself isn't forced | no lockdep report, no hung task |
-| `4b0283d` OUT buffer error paths | use-after-free when a send to the pad fails | only on a failed send; steps 3c and 6 may hit it | no KASAN use-after-free |
+| auth: GFP_ATOMIC in the transcript export | lockdep "inconsistent lock state (fs_reclaim)" on the 1st connection | step 2 (3 connections), and every later connection | no lockdep report at any connection |
+| auth: export buffer sized with `statesize` | KASAN slab-out-of-bounds in `__crypto_sha256_export` on the 2nd connection | step 2 | no KASAN report at connections 2 and 3 |
+| confirmed MCU commands (mutex + wait + resend) | sleeps while sending firmware commands, so any atomic caller would be a bug | every step: firmware init (1, 4, 5), set key (2), remove client and LED (3), pairing (5) | no "sleeping function called from invalid context", no lockdep; `failed` stays 0 in the MCU stats line |
+| reset forgets clients and pairing | after a self-reset: pairing on forever (LED blinking), ghost client slots | step 5 (USB reset: same `pre_reset`/`post_reset` as the self-reset) | 5a: pairing off ~60 s after the reset; 5b: 0 slots right after, 1 pad after reconnect; 5c: nothing left, LED off; 5d: no report when resetting mid-load |
+| rumble timer after remove | rumble re-arming a timer on a freed gamepad | steps 3 and 4 | no ODEBUG / KASAN use-after-free |
+| auth callback under `drv_lock` | auth finishing while the driver unbinds | every connection takes the lock (steps 2 to 5); the race itself isn't forced | no lockdep report, no hung task |
+| OUT buffer error paths | use-after-free when a send to the pad fails | only on a failed send; steps 3c and 6 may hit it | no KASAN use-after-free |
 
 Why a USB reset stands in for the self-reset: the driver's self-reset is `usb_queue_reset_device()`, which runs
 `usb_reset_device()` from a work item. `USBDEVFS_RESET` runs the same function, so the driver goes through the
@@ -24,7 +24,7 @@ needs the firmware to misbehave on its own (about 1 session in 10).
    (and `kmemleak=on` if you want the leak scan in step 6).
    `sudo grubby --update-kernel=ALL --args="kasan_multi_shot kmemleak=on"`
 2. `kernel-debug-devel`, `gcc`, `make`, `git`, `usbutils` in the VM.
-3. A xonedo checkout of `main` in the VM (`git fetch && git checkout main && git pull`).
+3. A xonedo checkout of `master` in the VM (`git fetch && git checkout master && git pull`).
 4. The lesson from last time: keep the host's driver off the dongle (blacklist `xone_dongle` on the host for the
    test, or unplug and plug the dongle only once the VM is up), and give qemu a freshly plugged dongle.
    Fresh boot of the VM too: lockdep switches itself off after its first report, so the script refuses to start
