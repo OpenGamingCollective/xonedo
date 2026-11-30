@@ -189,7 +189,12 @@ if [[ " $STEPS " == *" 1 "* ]]; then
 	fi
 fi
 
-mods_ready() { [[ -d /sys/module/xone_dongle ]] || mods_load; wait_for 60 "firmware ready" is_ready; }
+# A power-off (step 2) ends pairing, and a known pad can only reconnect while pairing is on: turn it back on.
+mods_ready() {
+	[[ -d /sys/module/xone_dongle ]] || mods_load
+	pairing_off && echo 1 > "$(dongle_if)/pairing"
+	wait_for 60 "firmware ready" is_ready
+}
 
 # ======================================================================
 if [[ " $STEPS " == *" 2 "* ]]; then
