@@ -63,20 +63,24 @@ Always update your Xbox devices to the latest firmware version!
 
 ## Wireless dongle
 
-The new Xbox Wireless Dongle (`045e:02fe`) runs on the kernel's `mt76x2u` driver and Mediatek's firmware from
-`linux-firmware`, through the `xone_mtnet` module. No firmware from Microsoft is needed. `make install` sets this up,
-and the dongle is ready once it's replugged.
-
-The old dongle (`045e:02e6`) and the built-in dongles (`045e:02f9` and `045e:091e`) don't run on `mt76x2u`, so they
-use the `xone_dongle` module and Microsoft's firmware, which `make install` downloads too (see *Dongles that need
-Microsoft's firmware*).
+All the wireless dongles, the new one (`045e:02fe`), the old one (`045e:02e6`) and the built-in ones (`045e:02f9` and
+`045e:091e`), use the `xone_dongle` module and Microsoft's firmware, which `make install` downloads (see *Dongles that
+need Microsoft's firmware*).
 
 The dongle's button and LED work as usual: press the button to start pairing, and the LED blinks while pairing, stays
 on while a controller is connected, and is off otherwise.
 
-Connected controllers are turned off when the computer goes to sleep, and after 15 minutes without input (moving a
-stick or trigger, pressing a button, or headset audio). Two module parameters control the idle power-off, and both
-take effect immediately when changed:
+### Experimental: the new dongle on `xone_mtnet`
+
+The new dongle (`045e:02fe`) can instead run on the kernel's `mt76x2u` driver and Mediatek's firmware from
+`linux-firmware`, through the `xone_mtnet` module: no firmware from Microsoft, and wake on wireless. It's not set up by
+`make install` and hasn't been tested much yet. To try it, run `sudo ./install/mtnet/install.sh` (needs `iw`) and
+replug the dongle; `sudo ./install/mtnet/install.sh --remove` goes back to `xone_dongle`. Reports are welcome in the
+issues.
+
+With `xone_mtnet`, connected controllers are turned off when the computer goes to sleep, and after 15 minutes without
+input (moving a stick or trigger, pressing a button, or headset audio). Two module parameters control the idle
+power-off, and both take effect immediately when changed:
 
 - `idle_poweroff`: `Y` (default) or `N`. With `N`, controllers stay on however long they're idle. Idle time doesn't
   build up while it's off, so turning it back on doesn't immediately power off a controller left idle meanwhile.
@@ -97,7 +101,7 @@ echo 'options xone_mtnet idle_poweroff=N' | sudo tee /etc/modprobe.d/xone-mtnet-
 These work under kernel lockdown and enforced module signatures too (such as Nobara's EAC kernel): they're ordinary
 module parameters of the signed module.
 
-### Wake on wireless
+#### Wake on wireless
 
 With `xone_mtnet`, turning on a paired controller wakes the computer from suspend (the `wake` module parameter, on by
 default). It works with whichever sleep mode the system uses, s2idle or S3 (deep), and has been tested with both. For
@@ -118,7 +122,7 @@ Known limits:
 
 ### Dongles that need Microsoft's firmware
 
-The `xone_dongle` module drives the old and built-in dongles with Microsoft's firmware. The firmware can't be
+The `xone_dongle` module drives the dongles with Microsoft's firmware. The firmware can't be
 redistributed, so it's downloaded from Microsoft, under Microsoft's
 [Terms of Use](https://www.microsoft.com/en-us/legal/terms-of-use), and needs `curl` and `bsdtar`. `make install`
 downloads it into `/lib/firmware` (as `xone_dongle_<PID>.bin`) and skips files that are already there. To download it
@@ -127,8 +131,6 @@ without reinstalling the driver, run:
 ```shell
 sudo ./install/firmware.sh
 ```
-
-The new dongle (`045e:02fe`) always uses `xone_mtnet`; `xone_dongle` no longer claims it.
 
 > [!TIP]
 > The `xone-dongle.fw_override=0x0000` module paramter can be used to load a different firmware file than the one selected automatically by the driver. The value is the USB PID contained in the fw file eg. `xone_dongle_02e6.bin`
@@ -293,22 +295,22 @@ The modes and the maximum brightness can vary from device to device.
 The pairing mode of the dongle can be queried via `sysfs`:
 
 ```
-cat /sys/module/xone_mtnet/parameters/pairing
+cat /sys/bus/usb/drivers/xone-dongle/*/pairing
 ```
 
 You can enable (`1`) or disable (`0`) the pairing using the following command. Pairing mode ends by itself after 60
-seconds or when a controller pairs.
+seconds.
 
 ```
-echo 1 | sudo tee /sys/module/xone_mtnet/parameters/pairing
+echo 1 | sudo tee /sys/bus/usb/drivers/xone-dongle/*/pairing
 ```
 
-With Microsoft's firmware, use `/sys/bus/usb/drivers/xone-dongle/*/pairing` instead.
+With `xone_mtnet`, use `/sys/module/xone_mtnet/parameters/pairing` instead.
 
 ## Number of active clients and forcing poweroff
 
 These are only available with Microsoft's firmware. With `xone_mtnet`, controllers are powered off automatically when
-idle and when the computer sleeps (see *Wireless dongle*).
+idle and when the computer sleeps (see *Experimental: the new dongle on `xone_mtnet`*).
 
 ```
 # show number of connected controllers
@@ -330,7 +332,7 @@ If `xone` is not being loaded automatically you might have to reboot your system
 ### Error messages
 
 - `Direct firmware load for xone_dongle_02fe.bin failed with error -2`
-    - An old or built-in dongle is in use but Microsoft's firmware isn't installed. Download it (see *Dongles that need
+    - Microsoft's firmware isn't installed. Download it (see *Dongles that need
       Microsoft's firmware*).
     - If the firmware is installed and this still shows up at boot, the `xone` modules were probably put in the
       initramfs without the firmware (seen with dracut on Ubuntu). Keep them out of it, for example with
