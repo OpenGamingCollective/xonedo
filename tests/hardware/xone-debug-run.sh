@@ -226,9 +226,9 @@ if [[ " $STEPS " == *" 3 "* ]]; then
 
 	begin 3b "rumble, then you switch the controller off"
 	if pad_on; then
+		printf '\n\033[1;33m>> When it starts rumbling: hold the Xbox button until the controller turns off (~6 s).\033[0m\n'
+		sleep 3
 		"$HELPER" rumble "$(pads | head -1)" 30000 & R=$!
-		sleep 2
-		printf '\n\033[1;33m>> While it rumbles: hold the Xbox button until the controller turns off (~6 s).\033[0m\n'
 		wait_for 40 "controller gone" pad_down
 		wait $R; sleep 5
 		check "$(pad_down || echo 'controller still there')"
@@ -236,10 +236,10 @@ if [[ " $STEPS " == *" 3 "* ]]; then
 
 	begin 3c "rumble, then the controller loses power (radio loss)"
 	if [[ $(yesno "Can you pull the battery pack / batteries while it rumbles? (n skips)") == y* ]] && pad_on; then
+		printf '\n\033[1;33m>> When it starts rumbling: pull the batteries. Put them back once I say the controller is gone.\033[0m\n'
+		sleep 3
 		"$HELPER" rumble "$(pads | head -1)" 40000 & R=$!
-		sleep 2
-		printf '\n\033[1;33m>> Pull the batteries now. Put them back once I say the controller is gone.\033[0m\n'
-		wait_for 40 "controller gone" pad_down && echo "   controller gone: batteries back in"
+		wait_for 40 "controller gone" pad_down && echo "   controller gone: put the batteries back (no need to switch it on)"
 		wait $R; sleep 5
 		check "$(pad_down || echo 'controller still there')"
 	else result 3c skip "not run"; fi
