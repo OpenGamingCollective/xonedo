@@ -14,6 +14,11 @@
 > 
 > Huge thanks to medusalix for all the work and creating this driver!
 
+> [!IMPORTANT]
+> This is a fork focused on the Xbox Wireless Adapter. What changed, why, and how it was tested: the
+> [wiki](https://github.com/jeanbottein/xonedo/wiki). Reports and experiments: the
+> [issues](https://github.com/jeanbottein/xonedo/issues).
+
 ## Compatibility
 
 - [ ] Wired devices (check out [`xone`](https://github.com/dlundqvist/xone))
