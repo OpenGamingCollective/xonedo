@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["xone-gip", "xone-gip-bench"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+
+[profile.bench]
+codegen-units = 1

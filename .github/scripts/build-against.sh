@@ -5,7 +5,7 @@
 # mainline kernels use a newer GCC than the CI runner ships).
 #
 #   .github/scripts/build-against.sh 6.12 [headers-dir]
-# Needs curl, dpkg-deb, and gcc-N or docker. Warnings are errors (-Werror) so a new
+# Needs curl, dpkg-deb, rustc with the x86_64-unknown-none target, and gcc-N or docker. Warnings are errors (-Werror) so a new
 # kernel API change can't slip through as a warning.
 set -euo pipefail
 
@@ -29,8 +29,13 @@ if command -v "gcc-$gcc_major" >/dev/null; then
 	exit 0
 fi
 
+# The image has no Rust: lend it the host's toolchain (rustc and its
+# x86_64-unknown-none standard library) read-only.
+rust_sysroot="$(rustc --print sysroot)"
+
 docker run --rm \
 	-v "$headers/usr/src:/usr/src:ro" \
 	-v "$src:/src" -w /src \
+	-v "$rust_sysroot:/rust:ro" \
 	"gcc:$gcc_major" \
-	sh -c 'make -C "/usr/src/$0" CC=gcc "$@" && ls -1 /src/*.ko' "$name" "${make_args[@]}"
+	sh -c 'make -C "/usr/src/$0" CC=gcc XONE_RUSTC=/rust/bin/rustc "$@" && ls -1 /src/*.ko' "$name" "${make_args[@]}"

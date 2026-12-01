@@ -1,19 +1,43 @@
 # Userspace fuzzing of the GIP parser and the headset capture copy.
-# Needs a clang with libFuzzer (Linux: distro/Homebrew clang).
-#   make -C tests/fuzz            build both fuzzers
+# Needs a clang with libFuzzer (Linux: distro/Homebrew clang) and cargo.
+#   make -C tests/fuzz            build all fuzzers
 #   make -C tests/fuzz run        fuzz the GIP parser for FUZZ_TIME seconds
+#   make -C tests/fuzz run-diff   fuzz Rust against the old C codec
 CC ?= clang
+CARGO ?= cargo
 FUZZ_TIME ?= 600
 FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
 	-Iinclude -I. -Wno-unused-parameter -Wno-gnu-variable-sized-type-not-at-end
 
-all: fuzz_gip fuzz_headset_capture
+# The Rust protocol core (rust/xone-gip) as a host static library, with
+# libFuzzer coverage instrumentation and overflow/debug checks on, so a panic
+# (an abort) is reported as a crash.
+RUST_DIR = ../../rust
+RUST_TARGET_DIR = $(CURDIR)/rust-target
+RUST_LIB = $(RUST_TARGET_DIR)/release/libxone_gip.a
+RUST_SANCOV = -Cpasses=sancov-module \
+	-Cllvm-args=-sanitizer-coverage-level=4 \
+	-Cllvm-args=-sanitizer-coverage-inline-8bit-counters \
+	-Cllvm-args=-sanitizer-coverage-pc-table \
+	-Cllvm-args=-sanitizer-coverage-trace-compares \
+	-Cdebug-assertions=y -Coverflow-checks=y
+RUST_LIBS = $(RUST_LIB) -lpthread -ldl -lm
+
+all: fuzz_gip fuzz_headset_capture fuzz_codec_diff
+
+$(RUST_LIB): $(wildcard $(RUST_DIR)/xone-gip/src/*.rs) $(RUST_DIR)/xone-gip/Cargo.toml
+	$(CARGO) rustc --manifest-path $(RUST_DIR)/Cargo.toml -p xone-gip --release \
+		--features std --crate-type staticlib --target-dir $(RUST_TARGET_DIR) \
+		-- $(RUST_SANCOV)
 
 gen_free_client_info.c: ../../bus/bus.c
 	awk '/^void gip_free_client_info\(/,/^}/' $< > $@
 
-fuzz_gip: fuzz_gip.c gen_free_client_info.c ../../bus/protocol.c kshim.h
-	$(CC) $(FLAGS) -o $@ fuzz_gip.c ../../bus/protocol.c
+fuzz_gip: fuzz_gip.c gen_free_client_info.c ../../bus/protocol.c kshim.h $(RUST_LIB)
+	$(CC) $(FLAGS) -o $@ fuzz_gip.c ../../bus/protocol.c $(RUST_LIBS)
+
+fuzz_codec_diff: fuzz_codec_diff.c gip_codec_ref.c gip_codec_ref.h kshim.h $(RUST_LIB)
+	$(CC) $(FLAGS) -o $@ fuzz_codec_diff.c gip_codec_ref.c $(RUST_LIBS)
 
 gen_headset_capture.c: ../../driver/headset.c
 	awk '/^static bool gip_headset_advance_pointer\(/,/^}/' $< > $@
@@ -26,7 +50,12 @@ run: fuzz_gip
 	mkdir -p corpus/gip
 	./fuzz_gip -max_total_time=$(FUZZ_TIME) -max_len=4096 corpus/gip
 
-clean:
-	rm -f fuzz_gip fuzz_headset_capture gen_*.c crash-* leak-* oom-* timeout-*
+run-diff: fuzz_codec_diff
+	mkdir -p corpus/codec_diff
+	./fuzz_codec_diff -max_total_time=$(FUZZ_TIME) -max_len=4096 corpus/codec_diff
 
-.PHONY: all run clean
+clean:
+	rm -rf fuzz_gip fuzz_headset_capture fuzz_codec_diff gen_*.c rust-target \
+		crash-* leak-* oom-* timeout-*
+
+.PHONY: all run run-diff clean

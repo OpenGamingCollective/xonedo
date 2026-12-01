@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! C ABI. The only `unsafe` in the crate: turning C pointers into slices and
+//! references, then calling the safe code. `include/xone_gip.h` is generated
+//! from this file by cbindgen.
+//!
+//! Every function returns a negative errno on bad arguments instead of
+//! trusting them, and none keeps a pointer after returning.
+
+use crate::errno::EINVAL;
+use crate::frame::{self, Frame};
+use crate::header::Header;
+
+/// Builds a slice from a C buffer. A NULL pointer is only accepted with a
+/// length of 0.
+///
+/// # Safety
+/// `buf` must be NULL or point to `len` readable bytes that stay valid and
+/// unchanged for `'a`.
+unsafe fn slice<'a>(buf: *const u8, len: usize) -> Option<&'a [u8]> {
+    if buf.is_null() {
+        return if len == 0 { Some(&[]) } else { None };
+    }
+    if len > isize::MAX as usize {
+        return None;
+    }
+
+    // SAFETY: non-NULL, within isize::MAX, readable per the caller's contract.
+    Some(unsafe { core::slice::from_raw_parts(buf, len) })
+}
+
+/// Decodes the GIP header at the start of `buf`.
+///
+/// Returns the header length (> 0) and fills `*out`, or a negative errno.
+/// The length can be larger than `len` for a truncated header, as in the C
+/// code this replaces; check it against `len` before using the payload, or
+/// use `xg_next_frame()`, which does.
+///
+/// # Safety
+/// `buf` must point to `len` readable bytes (or be NULL with `len` 0), and
+/// `out` must be NULL or point to writable memory for one `xg_header`.
+#[no_mangle]
+pub unsafe extern "C" fn xg_header_decode(buf: *const u8, len: usize, out: *mut Header) -> i32 {
+    // SAFETY: forwarded from the caller's contract.
+    let Some(data) = (unsafe { slice(buf, len) }) else {
+        return -EINVAL;
+    };
+    if out.is_null() {
+        return -EINVAL;
+    }
+
+    match Header::decode(data) {
+        Ok((hdr, hdr_len)) => {
+            // SAFETY: non-NULL and writable per the caller's contract.
+            unsafe { out.write(hdr) };
+            // At most 13.
+            hdr_len as i32
+        }
+        Err(err) => err,
+    }
+}
+
+/// Length of the encoded header, padding included. 0 if `hdr` is NULL.
+///
+/// # Safety
+/// `hdr` must be NULL or point to a valid `xg_header`.
+#[no_mangle]
+pub unsafe extern "C" fn xg_header_len(hdr: *const Header) -> usize {
+    // SAFETY: NULL or valid per the caller's contract.
+    match unsafe { hdr.as_ref() } {
+        Some(hdr) => hdr.len(),
+        None => 0,
+    }
+}
+
+/// Encodes `*hdr` into `buf`, which has room for `cap` bytes.
+///
+/// Returns the number of bytes written (`xg_header_len(hdr)`), `-ENOSPC` if
+/// `cap` is too small, or `-EINVAL` for a NULL pointer or a length that
+/// doesn't fit in a GIP varint.
+///
+/// # Safety
+/// `hdr` must be NULL or point to a valid `xg_header`; `buf` must point to
+/// `cap` writable bytes that nothing else accesses during the call.
+#[no_mangle]
+pub unsafe extern "C" fn xg_header_encode(hdr: *const Header, buf: *mut u8, cap: usize) -> i32 {
+    // SAFETY: NULL or valid per the caller's contract.
+    let Some(hdr) = (unsafe { hdr.as_ref() }) else {
+        return -EINVAL;
+    };
+    if buf.is_null() || cap > isize::MAX as usize {
+        return -EINVAL;
+    }
+
+    // SAFETY: non-NULL, within isize::MAX, writable and unaliased per the
+    // caller's contract.
+    let out = unsafe { core::slice::from_raw_parts_mut(buf, cap) };
+
+    match hdr.encode(out) {
+        // At most header::MAX_LENGTH.
+        Ok(n) => n as i32,
+        Err(err) => err,
+    }
+}
+
+/// Finds the next GIP packet in `buf` at `*cursor`, fills `*out` and moves
+/// `*cursor` past the packet.
+///
+/// Returns 1 when a packet was found, 0 at the end of the buffer (1 to 3
+/// leftover bytes are ignored), or `-EINVAL` when a packet runs past the end
+/// of the buffer or an argument is invalid. Start with `*cursor` at 0.
+///
+/// # Safety
+/// `buf` must point to `len` readable bytes (or be NULL with `len` 0);
+/// `cursor` and `out` must each be NULL or point to writable memory for one
+/// `size_t` and one `xg_frame`.
+#[no_mangle]
+pub unsafe extern "C" fn xg_next_frame(
+    buf: *const u8,
+    len: usize,
+    cursor: *mut usize,
+    out: *mut Frame,
+) -> i32 {
+    // SAFETY: forwarded from the caller's contract.
+    let Some(data) = (unsafe { slice(buf, len) }) else {
+        return -EINVAL;
+    };
+    // SAFETY: NULL or valid and writable per the caller's contract.
+    let Some(cursor) = (unsafe { cursor.as_mut() }) else {
+        return -EINVAL;
+    };
+    if out.is_null() {
+        return -EINVAL;
+    }
+
+    match frame::next_frame(data, cursor) {
+        Ok(Some(frame)) => {
+            // SAFETY: non-NULL and writable per the caller's contract.
+            unsafe { out.write(frame) };
+            1
+        }
+        Ok(None) => 0,
+        Err(err) => err,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::ptr;
+
+    #[test]
+    fn null_pointers_are_rejected() {
+        let mut hdr = Header::default();
+        let mut frame = Frame::default();
+        let mut cursor = 0usize;
+        let mut buf = [0u8; 16];
+
+        unsafe {
+            assert_eq!(xg_header_decode(ptr::null(), 4, &mut hdr), -EINVAL);
+            assert_eq!(xg_header_decode(buf.as_ptr(), 4, ptr::null_mut()), -EINVAL);
+            assert_eq!(xg_header_len(ptr::null()), 0);
+            assert_eq!(xg_header_encode(ptr::null(), buf.as_mut_ptr(), 16), -EINVAL);
+            assert_eq!(xg_header_encode(&hdr, ptr::null_mut(), 16), -EINVAL);
+            assert_eq!(
+                xg_next_frame(ptr::null(), 4, &mut cursor, &mut frame),
+                -EINVAL
+            );
+            assert_eq!(
+                xg_next_frame(buf.as_ptr(), 4, ptr::null_mut(), &mut frame),
+                -EINVAL
+            );
+            assert_eq!(
+                xg_next_frame(buf.as_ptr(), 4, &mut cursor, ptr::null_mut()),
+                -EINVAL
+            );
+            // Empty buffer given as NULL is fine.
+            assert_eq!(xg_next_frame(ptr::null(), 0, &mut cursor, &mut frame), 0);
+        }
+    }
+
+    #[test]
+    fn encode_decode_through_ffi() {
+        let hdr = Header {
+            command: 0x0a,
+            options: 0x20,
+            sequence: 3,
+            packet_length: 3,
+            chunk_offset: 0,
+        };
+        let mut buf = [0u8; 16];
+        let mut back = Header::default();
+
+        unsafe {
+            let n = xg_header_encode(&hdr, buf.as_mut_ptr(), buf.len());
+            assert_eq!(n as usize, xg_header_len(&hdr));
+            assert_eq!(xg_header_decode(buf.as_ptr(), n as usize, &mut back), n);
+        }
+        assert_eq!(back, hdr);
+    }
+
+    #[test]
+    fn walk_frames_through_ffi() {
+        let buf = [
+            0x20, 0x01, 0x05, 0x02, 0xaa, 0xbb, 0x07, 0x20, 0x06, 0x02, 0x01, 0x5b,
+        ];
+        let mut cursor = 0usize;
+        let mut frame = Frame::default();
+        let mut seen = Vec::new();
+
+        unsafe {
+            while xg_next_frame(buf.as_ptr(), buf.len(), &mut cursor, &mut frame) == 1 {
+                seen.push(frame.header.command);
+            }
+        }
+        assert_eq!(seen, [0x20, 0x07]);
+        assert_eq!(cursor, buf.len());
+    }
+}

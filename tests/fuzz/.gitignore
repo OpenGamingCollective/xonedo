@@ -10,3 +10,5 @@ leak-*
 oom-*
 timeout-*
 fuzz-*.log
+rust-target/
+fuzz_codec_diff

@@ -1,4 +1,5 @@
-xone_gip-y := bus/bus.o bus/protocol.o auth/auth.o auth/crypto.o driver/common.o
+xone_gip-y := bus/bus.o bus/protocol.o auth/auth.o auth/crypto.o driver/common.o \
+	rust/xone_gip_rs.o
 xone_dongle-y := transport/dongle.o transport/mt76.o
 xone_mtnet-y := transport/mtnet.o
 xone_gip_gamepad-y := driver/gamepad.o
@@ -17,3 +18,5 @@ obj-m := xone_gip.o \
 	xone_gip_madcatz_strat.o \
 	xone_gip_madcatz_glam.o \
 	xone_gip_pdp_jaguar.o
+
+include $(src)/rust/Kbuild.rust

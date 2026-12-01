@@ -38,6 +38,8 @@ typedef unsigned int gfp_t;
 #define MSEC_PER_SEC 1000L
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+/* A kernel WARN marks a broken invariant: make the fuzzer report it */
+#define WARN_ON_ONCE(cond) ({ bool __c = !!(cond); if (__c) abort(); __c; })
 #define struct_size(p, member, n) (sizeof(*(p)) + sizeof((p)->member[0]) * (size_t)(n))
 
 /* the targets are little-endian */

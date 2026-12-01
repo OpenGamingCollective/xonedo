@@ -15,9 +15,6 @@
 
 #include "bus.h"
 
-#define GIP_HDR_CLIENT_ID GENMASK(3, 0)
-#define GIP_HDR_MIN_LENGTH 3
-
 /* max length, even for wireless packets (except audio) */
 #define GIP_PKT_MAX_LENGTH 58
 
@@ -227,110 +224,13 @@ struct gip_firmware_version {
 	__le16 minor;
 } __packed;
 
-static int gip_encode_varint(u8 *buf, u32 val)
-{
-	int i;
-
-	/* encode variable-length integer */
-	for (i = 0; i < sizeof(val); i++) {
-		buf[i] = val;
-		if (val > GENMASK(6, 0))
-			buf[i] |= BIT(7);
-
-		val >>= 7;
-		if (!val)
-			break;
-	}
-
-	return i + 1;
-}
-
-static int gip_decode_varint(u8 *data, int len, u32 *val)
-{
-	int i;
-
-	/* decode variable-length integer */
-	for (i = 0; i < sizeof(*val) && i < len; i++) {
-		*val |= (data[i] & GENMASK(6, 0)) << (i * 7);
-
-		if (!(data[i] & BIT(7)))
-			break;
-	}
-
-	return i + 1;
-}
-
-static int gip_get_actual_header_length(struct gip_header *hdr)
-{
-	u32 pkt_len = hdr->packet_length;
-	u32 chunk_offset = hdr->chunk_offset;
-	int len = GIP_HDR_MIN_LENGTH;
-
-	do {
-		len++;
-		pkt_len >>= 7;
-	} while (pkt_len);
-
-	if (hdr->options & GIP_OPT_CHUNK) {
-		while (chunk_offset) {
-			len++;
-			chunk_offset >>= 7;
-		}
-	}
-
-	return len;
-}
-
-static int gip_get_header_length(struct gip_header *hdr)
-{
-	int len = gip_get_actual_header_length(hdr);
-
-	/* round up to nearest even length */
-	return len + (len % 2);
-}
-
-static void gip_encode_header(struct gip_header *hdr, u8 *buf)
-{
-	int hdr_len = 0;
-
-	buf[hdr_len++] = hdr->command;
-	buf[hdr_len++] = hdr->options;
-	buf[hdr_len++] = hdr->sequence;
-
-	hdr_len += gip_encode_varint(buf + hdr_len, hdr->packet_length);
-
-	/* header length must be even */
-	if (gip_get_actual_header_length(hdr) % 2) {
-		buf[hdr_len - 1] |= BIT(7);
-		buf[hdr_len++] = 0;
-	}
-
-	if (hdr->options & GIP_OPT_CHUNK)
-		gip_encode_varint(buf + hdr_len, hdr->chunk_offset);
-}
-
-static int gip_decode_header(struct gip_header *hdr, u8 *data, int len)
-{
-	int hdr_len = 0;
-
-	hdr->command = data[hdr_len++];
-	hdr->options = data[hdr_len++];
-	hdr->sequence = data[hdr_len++];
-	hdr->packet_length = 0;
-	hdr->chunk_offset = 0;
-
-	hdr_len += gip_decode_varint(data + hdr_len, len - hdr_len,
-				     &hdr->packet_length);
-
-	if (hdr->options & GIP_OPT_CHUNK)
-		hdr_len += gip_decode_varint(data + hdr_len, len - hdr_len,
-					     &hdr->chunk_offset);
-
-	return hdr_len;
-}
+/*
+ * Header encoding and decoding, and splitting received buffers into packets,
+ * are done by the Rust crate in rust/xone-gip (xg_* functions).
+ */
 
 static int gip_init_chunk_buffer(struct gip_client *client,
-				 struct gip_header *hdr,
+				 struct xg_header *hdr,
 				 struct gip_chunk_buffer **buf,
 				 bool is_input)
 {
@@ -361,7 +261,7 @@ static int gip_init_chunk_buffer(struct gip_client *client,
 }
 
 static int gip_send_pkt_simple(struct gip_client *client,
-			       struct gip_header *hdr, void *data)
+			       struct xg_header *hdr, void *data)
 {
 	struct gip_adapter *adap = client->adapter;
 	struct gip_adapter_buffer buf = {};
@@ -383,7 +283,7 @@ static int gip_send_pkt_simple(struct gip_client *client,
 	 * release op), but this can't happen: data packets are at most
 	 * GIP_PKT_MAX_LENGTH, far below the adapters' buffer sizes.
 	 */
-	hdr_len = gip_get_header_length(hdr);
+	hdr_len = xg_header_len(hdr);
 	if (buf.length < hdr_len + hdr->packet_length) {
 		err = -ENOSPC;
 		goto err_unlock;
@@ -393,7 +293,13 @@ static int gip_send_pkt_simple(struct gip_client *client,
 	while (!hdr->sequence)
 		hdr->sequence = adap->data_sequence++;
 
-	gip_encode_header(hdr, buf.data);
+	err = xg_header_encode(hdr, buf.data, buf.length);
+	if (err < 0) {
+		gip_err(client, "%s: encode header failed: %d\n", __func__, err);
+		goto err_unlock;
+	}
+	err = 0;
+
 	if (data)
 		memcpy(buf.data + hdr_len, data, hdr->packet_length);
 
@@ -417,7 +323,7 @@ err_unlock:
 }
 
 static int gip_send_pkt(struct gip_client *client,
-			struct gip_header *hdr, void *data)
+			struct xg_header *hdr, void *data)
 {
 	unsigned long flags;
 	int err;
@@ -463,10 +369,10 @@ out_unlock:
 }
 
 static int gip_acknowledge_pkt(struct gip_client *client,
-			       struct gip_header *ack)
+			       struct xg_header *ack)
 {
 	struct gip_chunk_buffer *buf = client->chunk_buf_out;
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 	struct gip_pkt_acknowledge pkt = {};
 	u32 len = ack->chunk_offset + ack->packet_length;
 
@@ -490,7 +396,7 @@ static int gip_acknowledge_pkt(struct gip_client *client,
 
 static int gip_request_identification(struct gip_client *client)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 
 	hdr.command = GIP_CMD_IDENTIFY;
 	hdr.options = client->id | GIP_OPT_INTERNAL;
@@ -500,7 +406,7 @@ static int gip_request_identification(struct gip_client *client)
 
 int gip_set_power_mode(struct gip_client *client, enum gip_power_mode mode)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 	struct gip_pkt_power pkt = {};
 
 	hdr.command = GIP_CMD_POWER;
@@ -516,7 +422,7 @@ EXPORT_SYMBOL_GPL(gip_set_power_mode);
 int gip_send_authenticate(struct gip_client *client, void *pkt, u32 len,
 			  bool acknowledge)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 
 	hdr.command = GIP_CMD_AUTHENTICATE;
 	hdr.options = client->id | GIP_OPT_INTERNAL;
@@ -531,7 +437,7 @@ int gip_send_authenticate(struct gip_client *client, void *pkt, u32 len,
 static int gip_set_audio_format_chat(struct gip_client *client,
 				     enum gip_audio_format in_out)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 	struct gip_pkt_audio_format_chat pkt = {};
 
 	hdr.command = GIP_CMD_AUDIO_CONTROL;
@@ -548,7 +454,7 @@ static int gip_set_audio_format(struct gip_client *client,
 				enum gip_audio_format in,
 				enum gip_audio_format out)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 	struct gip_pkt_audio_format pkt = {};
 
 	hdr.command = GIP_CMD_AUDIO_CONTROL;
@@ -590,7 +496,7 @@ EXPORT_SYMBOL_GPL(gip_suggest_audio_format);
 
 int gip_set_audio_volume(struct gip_client *client, u8 in, u8 chat, u8 out)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 	struct gip_pkt_audio_volume pkt = {};
 
 	hdr.command = GIP_CMD_AUDIO_CONTROL;
@@ -609,7 +515,7 @@ EXPORT_SYMBOL_GPL(gip_set_audio_volume);
 
 int gip_send_rumble(struct gip_client *client, void *pkt, u32 len)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 
 	hdr.command = GIP_CMD_RUMBLE;
 	hdr.options = client->id;
@@ -622,7 +528,7 @@ EXPORT_SYMBOL_GPL(gip_send_rumble);
 int gip_set_led_mode(struct gip_client *client,
 		     enum gip_led_mode mode, u8 brightness)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 	struct gip_pkt_led pkt = {};
 
 	hdr.command = GIP_CMD_LED;
@@ -638,7 +544,7 @@ EXPORT_SYMBOL_GPL(gip_set_led_mode);
 
 int gip_send_get_serial_number(struct gip_client *client)
 {
-	struct gip_header hdr = {
+	struct xg_header hdr = {
 		.command = GIP_CMD_EXTENDED,
 		.options = client->id | GIP_OPT_INTERNAL,
 		.packet_length = sizeof(struct gip_pkt_get_serial_number)
@@ -656,7 +562,7 @@ static void gip_copy_audio_samples(struct gip_client *client,
 				   void *samples, void *buf)
 {
 	struct gip_audio_config *cfg = &client->audio_config_out;
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 	void *src, *dest;
 	int hdr_len, i;
 
@@ -664,7 +570,7 @@ static void gip_copy_audio_samples(struct gip_client *client,
 	hdr.options = client->id | GIP_OPT_INTERNAL;
 	hdr.packet_length = cfg->fragment_size;
 
-	hdr_len = gip_get_header_length(&hdr);
+	hdr_len = xg_header_len(&hdr);
 
 	for (i = 0; i < client->adapter->audio_packet_count; i++) {
 		src = samples + i * cfg->fragment_size;
@@ -675,7 +581,11 @@ static void gip_copy_audio_samples(struct gip_client *client,
 			++client->adapter->audio_sequence;
 
 		hdr.sequence = client->adapter->audio_sequence;
-		gip_encode_header(&hdr, dest);
+		/* packet_size is hdr_len + fragment_size: can't run out of room */
+		if (WARN_ON_ONCE(xg_header_encode(&hdr, dest,
+						  cfg->packet_size) != hdr_len))
+			return;
+
 		memcpy(dest + hdr_len, src, cfg->fragment_size);
 	}
 }
@@ -816,7 +726,7 @@ EXPORT_SYMBOL_GPL(gip_init_audio_out);
 
 int gip_init_extra_data(struct gip_client *client)
 {
-	struct gip_header hdr = {
+	struct xg_header hdr = {
 		.command = 0x4d, // ???
 		.options = GIP_OPT_ACKNOWLEDGE, // Because 4
 		.sequence = 1,
@@ -846,7 +756,7 @@ EXPORT_SYMBOL_GPL(gip_disable_audio);
 static int gip_make_audio_config(struct gip_client *client,
 				 struct gip_audio_config *cfg)
 {
-	struct gip_header hdr = {};
+	struct xg_header hdr = {};
 
 	if (cfg->format <= 0 || cfg->format > GIP_AUD_FORMAT_48KHZ_STEREO) {
 		gip_err(client, "%s: unknown format: 0x%02x\n", __func__,
@@ -865,7 +775,7 @@ static int gip_make_audio_config(struct gip_client *client,
 
 	/* pseudo header for length calculation */
 	hdr.packet_length = cfg->fragment_size;
-	cfg->packet_size = gip_get_header_length(&hdr) + cfg->fragment_size;
+	cfg->packet_size = xg_header_len(&hdr) + cfg->fragment_size;
 
 	/* set initial flow rate value */
 	cfg->flow_rate = cfg->buffer_size;
@@ -1123,7 +1033,7 @@ static int gip_parse_hid_descriptor(struct gip_client *client,
 static int gip_send_remaining_chunks(struct gip_client *client, u32 offset)
 {
 	struct gip_chunk_buffer *buf = client->chunk_buf_in;
-	struct gip_header hdr = buf->header;
+	struct xg_header hdr = buf->header;
 	u32 len = buf->length - offset;
 	int err;
 
@@ -1156,7 +1066,7 @@ static int gip_handle_chunk_acknowledge(struct gip_client *client,
 					struct gip_pkt_acknowledge *pkt)
 {
 	struct gip_chunk_buffer *buf = client->chunk_buf_in;
-	struct gip_header hdr;
+	struct xg_header hdr;
 
 	if (!buf)
 		return 0;
@@ -1633,7 +1543,7 @@ static int gip_handle_pkt_firmware(struct gip_client *client, void *data,
 }
 
 static int gip_dispatch_pkt(struct gip_client *client,
-			    struct gip_header *hdr, void *data, u32 len)
+			    struct xg_header *hdr, void *data, u32 len)
 {
 	if (hdr->options & GIP_OPT_INTERNAL) {
 		switch (hdr->command) {
@@ -1676,7 +1586,7 @@ static int gip_dispatch_pkt(struct gip_client *client,
 }
 
 static int gip_process_pkt_chunked(struct gip_client *client,
-				   struct gip_header *hdr, void *data)
+				   struct xg_header *hdr, void *data)
 {
 	struct gip_chunk_buffer *buf = client->chunk_buf_out;
 	int err;
@@ -1737,7 +1647,7 @@ static int gip_process_pkt_chunked(struct gip_client *client,
 }
 
 static int gip_process_pkt(struct gip_client *client,
-			   struct gip_header *hdr, void *data)
+			   struct xg_header *hdr, void *data)
 {
 	int err;
 
@@ -1764,27 +1674,25 @@ static int gip_process_pkt(struct gip_client *client,
 
 int gip_process_buffer(struct gip_adapter *adap, void *data, int len)
 {
-	struct gip_header hdr;
+	struct xg_frame frame;
 	struct gip_client *client;
-	int hdr_len, err;
+	size_t cursor = 0;
+	int ret, err;
 
-	while (len > GIP_HDR_MIN_LENGTH) {
-		hdr_len = gip_decode_header(&hdr, data, len);
-		if (len < hdr_len + hdr.packet_length)
-			return -EINVAL;
+	if (len < 0)
+		return 0;
 
-		client = gip_get_client(adap, hdr.options & GIP_HDR_CLIENT_ID);
+	while ((ret = xg_next_frame(data, len, &cursor, &frame)) > 0) {
+		client = gip_get_client(adap, frame.client_id);
 		if (IS_ERR(client))
 			return PTR_ERR(client);
 
-		err = gip_process_pkt(client, &hdr, data + hdr_len);
+		err = gip_process_pkt(client, &frame.header,
+				      (u8 *)data + frame.payload_offset);
 		if (err)
 			return err;
-
-		data += hdr_len + hdr.packet_length;
-		len -= hdr_len + hdr.packet_length;
 	}
 
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(gip_process_buffer);

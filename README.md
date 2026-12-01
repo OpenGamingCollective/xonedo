@@ -146,8 +146,11 @@ Any issues regarding the packaging should be reported to the respective maintain
 
 ### Prerequisites
 
-- Linux 6.5+
+- Linux 6.5+ on x86_64
 - Linux headers
+- Rust (from [rustup](https://rustup.rs)) with the kernel target: `rustup target add x86_64-unknown-none`. The GIP
+  protocol core is written in Rust (`rust/xone-gip`) and the build stops if Rust is missing. If rustc isn't on the
+  `PATH` (for example when building as root), pass it: `make XONE_RUSTC=/path/to/rustc`
 
 ### Automagically
 Build the driver with debug flags, load modules, cleanup working directory
@@ -183,8 +186,10 @@ make clean
 
 ### Prerequisites
 
-- Linux (kernel 5.13+ and headers)
+- Linux (kernel 6.5+ and headers) on x86_64
 - DKMS
+- Rust with the kernel target (see *Building and testing*). Install it as your normal user; `make install` finds it
+  through `sudo` and gives its path to DKMS
 - iw (to set up the new wireless dongle)
 - curl and bsdtar (to download Microsoft's firmware for the old and built-in dongles)
 - For SecureBoot-enabled systems see [SecureBoot dkms guide](https://github.com/dell/dkms#secure-boot)

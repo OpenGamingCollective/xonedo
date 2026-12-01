@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Builds rust/xone-gip into one relocatable object that is linked into
+# xone_gip.ko like any C object. Rust is required: there is no C fallback.
+#
+# The crate is compiled with rustc directly (it has no dependencies), not
+# cargo, so the build stays offline and needs nothing but rustc and the
+# x86_64-unknown-none standard library.
+#
+#   XONE_RUSTC   rustc to use (default: rustc from PATH)
+
+XONE_RUSTC ?= rustc
+
+xone_rust_target := x86_64-unknown-none
+xone_rust_src := $(wildcard $(src)/rust/xone-gip/src/*.rs)
+
+# Code generation must match the kernel's: the same flags the kernel passes to
+# its own Rust code, picked from the kernel's configuration. The mitigation
+# flags are unstable rustc options, hence RUSTC_BOOTSTRAP=1 (the kernel's own
+# Rust build does the same). rustc warns that the prebuilt core library was
+# built without retpolines; that is harmless here because check-symbols.sh
+# guarantees no code from core ends up in the object.
+xone_rustflags := \
+	--edition=2021 --crate-type=lib --crate-name=xone_gip \
+	--target=$(xone_rust_target) \
+	-Cpanic=abort -Copt-level=2 -Ccodegen-units=1 \
+	-Cdebug-assertions=n -Coverflow-checks=n \
+	-Ccode-model=kernel -Crelocation-model=static -Cno-redzone=y \
+	-Ctarget-cpu=x86-64 \
+	-Ctarget-feature=-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2 \
+	-Cforce-frame-pointers=y -Cforce-unwind-tables=n -Cembed-bitcode=n \
+	-Dwarnings
+
+ifneq ($(or $(CONFIG_MITIGATION_RETPOLINE),$(CONFIG_RETPOLINE)),)
+xone_rustflags += -Zretpoline-external-thunk \
+	-Cunsafe-allow-abi-mismatch=retpoline,retpoline-external-thunk
+endif
+ifneq ($(or $(CONFIG_MITIGATION_RETHUNK),$(CONFIG_RETHUNK)),)
+xone_rustflags += -Zfunction-return=thunk-extern
+endif
+ifdef CONFIG_CALL_PADDING
+xone_rustflags += -Zpatchable-function-entry=$(CONFIG_FUNCTION_PADDING_BYTES)$(comma)$(CONFIG_FUNCTION_PADDING_BYTES)
+endif
+ifdef CONFIG_X86_KERNEL_IBT
+xone_rustflags += -Zcf-protection=branch -Cjump-tables=n
+endif
+
+quiet_cmd_rustc_xone_gip = RUSTC [M] $@
+      cmd_rustc_xone_gip = \
+	unset MAKEFLAGS MFLAGS; \
+	$(CONFIG_SHELL) $(src)/rust/check-toolchain.sh $(XONE_RUSTC) $(xone_rust_target); \
+	RUSTC_BOOTSTRAP=1 $(XONE_RUSTC) $(xone_rustflags) \
+		--out-dir $(dir $@) --emit=obj=$@ $(src)/rust/xone-gip/src/lib.rs; \
+	$(CONFIG_SHELL) $(src)/rust/check-symbols.sh $(NM) $@ \
+	$(cmd_objtool)
+
+ifneq ($(SRCARCH),x86)
+$(obj)/rust/xone_gip_rs.o: FORCE
+	@echo "xone: the Rust protocol core is only set up for x86_64 so far (ARCH=$(SRCARCH))" >&2; false
+else
+$(obj)/rust/xone_gip_rs.o: $(xone_rust_src) $(src)/rust/Kbuild.rust FORCE
+	$(call if_changed,rustc_xone_gip)
+endif
+
+targets += rust/xone_gip_rs.o

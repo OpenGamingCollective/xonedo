@@ -1,0 +1,26 @@
+//! Bindings to the frozen C codec, for the benchmarks.
+#![allow(missing_docs)]
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct RefHeader {
+    pub command: u8,
+    pub options: u8,
+    pub sequence: u8,
+    pub packet_length: u32,
+    pub chunk_offset: u32,
+}
+
+pub type FrameCb = extern "C" fn(ctx: *mut core::ffi::c_void, hdr: *const RefHeader, off: usize);
+
+extern "C" {
+    pub fn ref_gip_get_header_length(hdr: *mut RefHeader) -> i32;
+    pub fn ref_gip_encode_header(hdr: *mut RefHeader, buf: *mut u8);
+    pub fn ref_gip_decode_header(hdr: *mut RefHeader, data: *mut u8, len: i32) -> i32;
+    pub fn ref_gip_split_buffer(
+        data: *mut core::ffi::c_void,
+        len: i32,
+        cb: FrameCb,
+        ctx: *mut core::ffi::c_void,
+    ) -> i32;
+}

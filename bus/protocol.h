@@ -8,6 +8,8 @@
 #include <linux/types.h>
 #include <linux/uuid.h>
 
+#include "../rust/xone-gip/include/xone_gip.h"
+
 #define GIP_VID_MICROSOFT 0x045e
 
 /* time between audio packets in ms */
@@ -66,16 +68,12 @@ enum gip_led_mode {
 	GIP_LED_FADE_FAST = 0x09,
 };
 
-struct gip_header {
-	u8 command;
-	u8 options;
-	u8 sequence;
-	u32 packet_length;
-	u32 chunk_offset;
-};
-
+/*
+ * struct xg_header (command, options, sequence, packet_length, chunk_offset)
+ * is the GIP packet header, defined by the Rust crate in rust/xone-gip.
+ */
 struct gip_chunk_buffer {
-	struct gip_header header;
+	struct xg_header header;
 	u32 length;
 	u8 data[];
 };

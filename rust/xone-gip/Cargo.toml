@@ -1,0 +1,23 @@
+[package]
+name = "xone-gip"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "Transport-agnostic Gaming Input Protocol (GIP) codec for the xone/xonedo kernel drivers"
+publish = false
+
+[lib]
+name = "xone_gip"
+crate-type = ["rlib"]
+
+# No dependencies, and no dev-dependencies either: benches and fuzzers live in
+# their own crates so this one stays buildable with nothing but core.
+[dependencies]
+
+[features]
+default = []
+# Links std. Only for host builds that hand the crate to C as a staticlib
+# (tests/fuzz); the kernel object never sets it.
+std = []
+# xonedo-only helpers for the xone_mtnet transport (none yet).
+mtnet = []

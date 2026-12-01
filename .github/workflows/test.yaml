@@ -25,6 +25,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The GIP protocol core is Rust (rust/xone-gip); there is no C fallback.
+      - name: 'Install the Rust kernel target'
+        run: rustup target add x86_64-unknown-none
+
       - name: 'Build'
         run: |
           KDIR="$(ls -d /usr/src/linux-headers-*-generic | sort -V | tail -n1)"
@@ -72,6 +76,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-14
 
+      - name: 'Install the Rust kernel target'
+        run: rustup target add x86_64-unknown-none
+
       - name: 'Build'
         run: .github/scripts/build-against.sh "${{ matrix.kernel }}" "$RUNNER_TEMP/headers"
 
@@ -84,6 +91,7 @@ jobs:
         fuzzer:
           - 'fuzz_gip'
           - 'fuzz_headset_capture'
+          - 'fuzz_codec_diff'
     steps:
       - name: 'Checkout'
         uses: 'actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0' # v7.0.0
@@ -121,3 +129,43 @@ jobs:
           name: 'crashes-${{ matrix.fuzzer }}'
           path: 'tests/fuzz/artifacts/'
           if-no-files-found: 'ignore'
+
+  # rust/xone-gip on its own: formatting, lints, unit tests, the generated C
+  # header, and a short run of each cargo-fuzz target.
+  rust:
+    name: 'Rust (xone-gip)'
+    runs-on: 'ubuntu-24.04'
+    steps:
+      - name: 'Checkout'
+        uses: 'actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0' # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: 'Install tools'
+        run: |
+          rustup component add rustfmt clippy
+          cargo install --locked cbindgen@0.29.4 cargo-fuzz@0.13.2
+
+      - name: 'Format'
+        working-directory: 'rust'
+        run: cargo fmt --all --check
+
+      - name: 'Clippy'
+        working-directory: 'rust'
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: 'Unit tests'
+        working-directory: 'rust'
+        run: cargo test -p xone-gip --all-features
+
+      - name: 'Generated header is current'
+        run: rust/gen-header.sh --check
+
+      - name: 'cargo-fuzz, 1 minute per target'
+        working-directory: 'rust/xone-gip/fuzz'
+        env:
+          RUSTC_BOOTSTRAP: '1'
+        run: |
+          for target in decode round_trip; do
+            cargo fuzz run -O -a "$target" -- -max_total_time=60 -max_len=4096
+          done

@@ -27,6 +27,41 @@ fi
 # remove "v" prefix
 version=${version##v}
 
+# The GIP protocol core is Rust (rust/xone-gip). DKMS builds as root while
+# rustup installs per user, so find the real rustc binary of whoever ran sudo
+# (not the rustup proxy, which only works for its owner) and hand its path to
+# the build. XONE_RUSTC=/path/to/rustc overrides the search.
+find_rustc() {
+    local sysroot=''
+
+    if [ -n "${SUDO_USER:-}" ]; then
+        sysroot=$(sudo -u "$SUDO_USER" -H sh -c \
+            '[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"; rustc --print sysroot' \
+            2> /dev/null) || true
+    fi
+
+    if [ -z "$sysroot" ]; then
+        sysroot=$(rustc --print sysroot 2> /dev/null) || true
+    fi
+
+    if [ -n "$sysroot" ] && [ -x "$sysroot/bin/rustc" ]; then
+        echo "$sysroot/bin/rustc"
+    fi
+}
+
+rustc_path=${XONE_RUSTC:-$(find_rustc)}
+if [ -z "$rustc_path" ]; then
+    echo 'xone needs Rust to build. Install it from https://rustup.rs, then run:' >&2
+    echo '  rustup target add x86_64-unknown-none' >&2
+    exit 1
+fi
+
+if ! [ -d "$("$rustc_path" --print sysroot)/lib/rustlib/x86_64-unknown-none" ]; then
+    echo "The Rust kernel target is missing for $rustc_path. Run:" >&2
+    echo '  rustup target add x86_64-unknown-none' >&2
+    exit 1
+fi
+
 source="/usr/src/xone-$version"
 log="/var/lib/dkms/xone/$version/build/make.log"
 
@@ -37,16 +72,20 @@ fi
 
 echo "Installing xone $version..."
 cp -r . "$source"
+# Rust build output from development (cargo, fuzzers) is not needed
+rm -rf "$source/rust/target" "$source/rust/xone-gip/fuzz/target" "$source/tests/fuzz/rust-target"
 find "$source" -type f \( -name dkms.conf -o -name '*.c' \) -exec sed -i "s/#VERSION#/$version/" {} +
 
-# The MAKE line in dkms.conf is required for kernels built using clang.
-# Add it if the kernel is built using gcc - i.e. "clang" is in the kernel
-# version string.
+# The MAKE line passes the rustc found above. Kernels built using clang
+# (i.e. "clang" is in the kernel version string) also need LLVM=1.
+llvm=''
 if [ -n "$(cat /proc/version | grep clang)" ]; then
-    echo 'MAKE[0]="make V=1 LLVM=1 -C ${kernel_source_dir}'\
-        'M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build"'\
-        >> "$source/dkms.conf"
+    llvm='V=1 LLVM=1 '
 fi
+echo 'MAKE[0]="make '"$llvm"'-C ${kernel_source_dir}'\
+    'M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build'\
+    "XONE_RUSTC=$rustc_path\"" \
+    >> "$source/dkms.conf"
 
 if [ "${1:-}" == --debug ]; then
     echo 'ccflags-y += -DDEBUG' >> "$source/Kbuild"

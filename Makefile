@@ -10,6 +10,9 @@ debug: clean
 
 clean:
 	$(MAKE) -C $(KDIR) M=$$PWD clean
+	# Kbuild's clean deletes every *.o below this directory, cargo's cached
+	# objects included, and cargo doesn't notice: drop its build output too.
+	rm -rf rust/target rust/xone-gip/fuzz/target tests/fuzz/rust-target
 
 unload:
 	./modules_load.sh unload
