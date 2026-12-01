@@ -9,7 +9,9 @@
 //!
 //! Behavior matches the C code it replaces (`bus/protocol.c` on master)
 //! byte for byte, quirks included, so the two can be fuzzed against each
-//! other. Each quirk is documented where it lives.
+//! other. Each quirk is documented where it lives. The one deliberate
+//! difference: chunked headers always carry their offset, see
+//! [`Header::unpadded_len`].
 //!
 //! The kernel build compiles this crate to a single object and fails if that
 //! object references anything outside a short allowlist (see

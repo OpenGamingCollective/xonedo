@@ -61,15 +61,17 @@ impl Header {
         self.options & OPT_CLIENT_ID
     }
 
-    /// Header length before padding, like `gip_get_actual_header_length()`.
+    /// Header length before padding.
     ///
-    /// **Quirk:** a chunk offset of 0 counts as 0 bytes, although the decoder
-    /// always expects at least one byte for it on chunked packets.
+    /// Chunked packets always carry the offset, 0 included (one byte), since
+    /// the decoder always reads it. The C code this replaced counted a 0
+    /// offset as no bytes and left it out, so a chunked transfer resent from
+    /// offset 0 had its first payload byte read as the offset.
     #[inline]
     pub const fn unpadded_len(&self) -> usize {
         let mut len = MIN_LENGTH + varint::encoded_len(self.packet_length);
 
-        if self.is_chunk() && self.chunk_offset != 0 {
+        if self.is_chunk() {
             len += varint::encoded_len(self.chunk_offset);
         }
 
@@ -108,9 +110,7 @@ impl Header {
 
         // Same lengths as unpadded_len()/len(), computed once.
         let len_pkt = varint::encoded_len(self.packet_length);
-        // The C code also writes a 0 offset, one byte past the header, where
-        // the payload or nothing goes; only the header bytes matter.
-        let len_off = if self.is_chunk() && self.chunk_offset != 0 {
+        let len_off = if self.is_chunk() {
             varint::encoded_len(self.chunk_offset)
         } else {
             0
@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_chunk_offset_quirk() {
+    fn zero_chunk_offset_is_encoded() {
         let h = Header {
             command: 1,
             options: OPT_CHUNK,
@@ -243,8 +243,11 @@ mod tests {
             packet_length: 58,
             chunk_offset: 0,
         };
-        assert_eq!(h.len(), 4);
-        assert_eq!(enc(&h), [1, OPT_CHUNK, 1, 58]);
+        // 3 + 1 + 1 = 5: padding after the length, then the 0 offset.
+        assert_eq!(h.len(), 6);
+        let bytes = enc(&h);
+        assert_eq!(bytes, [1, OPT_CHUNK, 1, 0xba, 0x00, 0x00]);
+        assert_eq!(Header::decode(&bytes), Ok((h, 6)));
     }
 
     #[test]

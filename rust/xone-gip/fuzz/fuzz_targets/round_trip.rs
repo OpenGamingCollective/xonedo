@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Any header the encoder accepts decodes back to itself, except for the one
-//! C quirk kept on purpose: a chunked header with offset 0 is encoded without
-//! the offset byte.
+//! Any header the encoder accepts decodes back to itself.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -16,10 +14,6 @@ fuzz_target!(|input: (u8, u8, u8, u32, u32, u8)| {
     let Ok(n) = hdr.encode(&mut buf[..cap]) else { return };
     assert_eq!(n, hdr.len());
     assert!(n <= cap);
-
-    if hdr.is_chunk() && hdr.chunk_offset == 0 {
-        return;
-    }
 
     let (back, len) = Header::decode(&buf[..n]).unwrap();
     // Without the chunk flag the offset isn't on the wire.

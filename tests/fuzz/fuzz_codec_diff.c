@@ -8,6 +8,12 @@
  *   1. split into packets (xg_next_frame vs the gip_process_buffer() loop)
  *   2. a header decoded at every offset (xg_header_decode vs gip_decode_header)
  *   3. a header built from the first 11 bytes, encoded by both
+ *
+ * One difference is intended: a chunked header with offset 0. The old C code
+ * left the offset out (and the decoder then read a payload byte as the
+ * offset); Rust encodes it as one 0 byte. For that case the expected bytes
+ * are the C encoding of the same header with offset 1 (same layout), last
+ * byte set to 0.
  */
 #include "gip_codec_ref.h"
 #include "../../rust/xone-gip/include/xone_gip.h"
@@ -120,12 +126,20 @@ static void diff_encode(const u8 *data, size_t len)
 	ref_hdr.packet_length = hdr.packet_length = le32(data + 3) & 0x0fffffff;
 	ref_hdr.chunk_offset = hdr.chunk_offset = le32(data + 7) & 0x0fffffff;
 
+	/* The intended difference, see the top of the file */
+	bool zero_offset = (hdr.options & 0x80) && !hdr.chunk_offset;
+
+	if (zero_offset)
+		ref_hdr.chunk_offset = 1;
+
 	ref_len = ref_gip_get_header_length(&ref_hdr);
 	check(xg_header_len(&hdr) == (size_t)ref_len, "header length");
 
 	memset(ref_buf, 0, sizeof(ref_buf));
 	memset(rs_buf, 0, sizeof(rs_buf));
 	ref_gip_encode_header(&ref_hdr, ref_buf);
+	if (zero_offset)
+		ref_buf[ref_len - 1] = 0;
 	rs_len = xg_header_encode(&hdr, rs_buf, sizeof(rs_buf));
 
 	check(rs_len == ref_len, "encoded length");

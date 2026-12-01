@@ -70,17 +70,18 @@ Notes:
   than C: 7.6 ns decode, 12.6 ns encode, 8.2 ns split. The C-ABI overhead is the pointer validation in `ffi.rs`.
 * `fuzz_gip` is slower partly because the Rust part is now coverage-instrumented and built with overflow checks,
   and partly from measurement noise. It also finds more edges, because the Rust code has coverage now.
-* The size target is missed by 70 B. Building the Rust object with `-Copt-level=s` would recover about 300 B; it
-  stays at `-O2` because that is what the kernel uses for its own C and Rust code. A later slice that moves more
+* The size target is missed by 70 B. Building the Rust object with `-Copt-level=s` would recover about 300 B.
+  Decided: accept the miss and stay at `-O2`, which is what the kernel uses for its own C and Rust code. A later slice that moves more
   C into Rust should shrink `protocol.o` further.
 
 ## Found on the way
 
-* **Old C bug, kept for now:** a chunked header with `chunk_offset == 0` is counted as having no offset byte by
-  `gip_get_header_length()` (and encoded without it), but `gip_decode_header()` always reads an offset byte on
-  chunked packets. The host only sends such a header when it resends a transfer from offset 0 (the device
-  acknowledged 0 bytes). The device then reads the first payload byte as the offset. Rust copies this; see
-  `Header::unpadded_len`. Fixing it needs a decision (and the oracle updated), so it's a separate change.
+* **Old C bug, fixed in a follow-up commit:** a chunked header with `chunk_offset == 0` was counted as having
+  no offset byte by `gip_get_header_length()` (and encoded without it), but `gip_decode_header()` always reads an
+  offset byte on chunked packets. The host only sends such a header when it resends a transfer from offset 0 (the
+  device acknowledged 0 bytes); the device then read the first payload byte as the offset. Chunked headers now
+  always carry the offset (`Header::unpadded_len`). This is the one intended difference from the old C code;
+  `fuzz_codec_diff` expects it and still checks every other byte.
 * `make clean` (Kbuild) deletes every `*.o` in the tree, cargo's cache included. The top-level `make clean` now
   also removes the cargo build directories.
 
