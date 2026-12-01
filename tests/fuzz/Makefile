@@ -3,11 +3,12 @@
 #   make -C tests/fuzz            build all fuzzers
 #   make -C tests/fuzz run        fuzz the GIP parser for FUZZ_TIME seconds
 #   make -C tests/fuzz run-diff   fuzz Rust against the old C codec
+#   make -C tests/fuzz run-mtnet  fuzz the Rust mtnet idle classifier against the old C one
 CC ?= clang
 CARGO ?= cargo
 FUZZ_TIME ?= 600
 FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
-	-Iinclude -I. -Wno-unused-parameter -Wno-gnu-variable-sized-type-not-at-end
+	-Iinclude -I. -DXG_MTNET -Wno-unused-parameter -Wno-gnu-variable-sized-type-not-at-end
 
 # The Rust protocol core (rust/xone-gip) as a host static library, with
 # libFuzzer coverage instrumentation and overflow/debug checks on, so a panic
@@ -23,11 +24,11 @@ RUST_SANCOV = -Cpasses=sancov-module \
 	-Cdebug-assertions=y -Coverflow-checks=y
 RUST_LIBS = $(RUST_LIB) -lpthread -ldl -lm
 
-all: fuzz_gip fuzz_headset_capture fuzz_codec_diff
+all: fuzz_gip fuzz_headset_capture fuzz_codec_diff fuzz_mtnet_diff
 
 $(RUST_LIB): $(wildcard $(RUST_DIR)/xone-gip/src/*.rs) $(RUST_DIR)/xone-gip/Cargo.toml
 	$(CARGO) rustc --manifest-path $(RUST_DIR)/Cargo.toml -p xone-gip --release \
-		--features std --crate-type staticlib --target-dir $(RUST_TARGET_DIR) \
+		--features std,mtnet --crate-type staticlib --target-dir $(RUST_TARGET_DIR) \
 		-- $(RUST_SANCOV)
 
 gen_free_client_info.c: ../../bus/bus.c
@@ -38,6 +39,9 @@ fuzz_gip: fuzz_gip.c gen_free_client_info.c ../../bus/protocol.c kshim.h $(RUST_
 
 fuzz_codec_diff: fuzz_codec_diff.c gip_codec_ref.c gip_codec_ref.h kshim.h $(RUST_LIB)
 	$(CC) $(FLAGS) -o $@ fuzz_codec_diff.c gip_codec_ref.c $(RUST_LIBS)
+
+fuzz_mtnet_diff: fuzz_mtnet_diff.c mtnet_activity_ref.c mtnet_activity_ref.h kshim.h $(RUST_LIB)
+	$(CC) $(FLAGS) -o $@ fuzz_mtnet_diff.c mtnet_activity_ref.c $(RUST_LIBS)
 
 gen_headset_capture.c: ../../driver/headset.c
 	awk '/^static bool gip_headset_advance_pointer\(/,/^}/' $< > $@
@@ -54,8 +58,12 @@ run-diff: fuzz_codec_diff
 	mkdir -p corpus/codec_diff
 	./fuzz_codec_diff -max_total_time=$(FUZZ_TIME) -max_len=4096 corpus/codec_diff
 
+run-mtnet: fuzz_mtnet_diff
+	mkdir -p corpus/mtnet_diff
+	./fuzz_mtnet_diff -max_total_time=$(FUZZ_TIME) -max_len=4096 corpus/mtnet_diff
+
 clean:
-	rm -rf fuzz_gip fuzz_headset_capture fuzz_codec_diff gen_*.c rust-target \
+	rm -rf fuzz_gip fuzz_headset_capture fuzz_codec_diff fuzz_mtnet_diff gen_*.c rust-target \
 		crash-* leak-* oom-* timeout-*
 
-.PHONY: all run run-diff clean
+.PHONY: all run run-diff run-mtnet clean

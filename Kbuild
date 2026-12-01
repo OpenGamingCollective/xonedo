@@ -1,5 +1,5 @@
 xone_gip-y := bus/bus.o bus/protocol.o auth/auth.o auth/crypto.o driver/common.o \
-	rust/xone_gip_rs.o
+	rust/xone_gip_rs.o rust/exports.o
 xone_dongle-y := transport/dongle.o transport/mt76.o
 xone_mtnet-y := transport/mtnet.o
 xone_gip_gamepad-y := driver/gamepad.o

@@ -12,7 +12,7 @@ documentation_style = "doxy"
 cpp_compat = false
 
 [export]
-include = ["Header", "Frame"]
+include = ["Header", "Frame", "IdleState"]
 # Constants stay on the Rust side: EINVAL and friends would clash with the
 # kernel's own macros.
 item_types = ["structs", "functions"]
@@ -20,6 +20,12 @@ item_types = ["structs", "functions"]
 [export.rename]
 "Header" = "xg_header"
 "Frame" = "xg_frame"
+"IdleState" = "xg_idle_state"
 
 [parse]
 parse_deps = false
+
+# Items behind the `mtnet` cargo feature (xonedo only) are wrapped in
+# #if defined(XG_MTNET). The kernel build enables the feature and defines it.
+[defines]
+"feature = mtnet" = "XG_MTNET"

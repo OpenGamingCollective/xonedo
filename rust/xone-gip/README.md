@@ -4,8 +4,9 @@ The Gaming Input Protocol (GIP) core of the xone/xonedo drivers, in Rust: `#![no
 allocation, no global state, no locks. Transport-agnostic: it works on the bytes any transport (wired USB,
 `xone_dongle`, `xone_mtnet`) hands to `gip_process_buffer()`.
 
-Currently it does header encoding/decoding and the splitting of received buffers into packets. The rest of
-`bus/protocol.c` (chunk reassembly, packet handlers, identify parsing) is still C.
+Currently it does header encoding/decoding and the splitting of received buffers into packets, and (`mtnet`
+feature) `xone_mtnet`'s idle-activity classification. The rest of `bus/protocol.c` (chunk reassembly, packet
+handlers, identify parsing) is still C.
 
 ## How it's built into the module
 
@@ -24,13 +25,18 @@ int32_t xg_header_encode(const struct xg_header *hdr, uint8_t *buf, size_t cap);
 int32_t xg_next_frame(const uint8_t *buf, size_t len, size_t *cursor, struct xg_frame *out);
 ```
 
-`struct xg_header` is the header type `bus/protocol.c` uses everywhere.
+`struct xg_header` is the header type `bus/protocol.c` uses everywhere. With the `mtnet` feature there is also
+`bool xg_mtnet_note_input(struct xg_idle_state *state, const uint8_t *buf, size_t len)`, declared only when
+`XG_MTNET` is defined. The Rust object is linked into `xone_gip.ko`, which exports that function to
+`xone_mtnet.ko` (`rust/exports.c`).
 
 ## Compatibility with the C code
 
-The behavior matches the C code it replaced byte for byte, quirks included (see the `**Quirk**` notes in the
-sources). `tests/fuzz/fuzz_codec_diff` checks this against a frozen copy of that C code. Any change of
-behavior should be its own commit, with the oracle updated on purpose.
+The codec matches the C code it replaced byte for byte, quirks included (see the `**Quirk**` notes in the
+sources), with one intended difference: chunked headers always carry their offset. `tests/fuzz/fuzz_codec_diff`
+checks this against a frozen copy of that C code, and `tests/fuzz/fuzz_mtnet_diff` does the same for the mtnet
+classifier on single, correctly flagged packets (where the old code was right; `src/mtnet.rs` lists what changed).
+Any change of behavior should be its own commit, with the oracle updated on purpose.
 
 ## Working on it
 
@@ -49,5 +55,6 @@ below the source tree, which would leave cargo with a broken cache.
 ## Features
 
 - `std`: links std. Only for host builds handed to C as a static library (the fuzzers).
-- `mtnet`: xonedo-only helpers for the `xone_mtnet` transport. Empty for now; the first candidate is the packet
-  classification in `mtnet_note_input()`, which has its own copy of the header parser.
+- `mtnet`: xonedo only. `xone_mtnet`'s idle-activity classifier (`src/mtnet.rs`), which used to have its own copy
+  of the header parser in `transport/mtnet.c`. xonedo's Kbuild always enables it; a build for upstream xone
+  would leave it off.

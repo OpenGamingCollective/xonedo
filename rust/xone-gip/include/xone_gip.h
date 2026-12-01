@@ -55,6 +55,25 @@ struct xg_frame {
   uint8_t client_id;
 };
 
+#if defined(XG_MTNET)
+/**
+ * Per-controller state, owned by C (embedded in `struct mtnet_client`) and
+ * passed in on every call. All zeros is the initial state. Exported to C as
+ * `struct xg_idle_state`.
+ */
+struct xg_idle_state {
+  /**
+   * The input report at the last activity (the reference).
+   * [`REPORT_MAX`] bytes, spelled out so the C header needs no constant.
+   */
+  uint8_t last_report[64];
+  /**
+   * Length of `last_report`; 0 before the first report.
+   */
+  uint8_t last_report_len;
+};
+#endif
+
 /**
  * Decodes the GIP header at the start of `buf`.
  *
@@ -104,3 +123,18 @@ int32_t xg_header_encode(const struct xg_header *hdr, uint8_t *buf, size_t cap);
  * `size_t` and one `xg_frame`.
  */
 int32_t xg_next_frame(const uint8_t *buf, size_t len, size_t *cursor, struct xg_frame *out);
+
+#if defined(XG_MTNET)
+/**
+ * xonedo only: true if the GIP packets in `buf` (one decrypted radio frame)
+ * show the user doing something, for `xone_mtnet`'s idle poweroff. Updates
+ * the reference report in `*state` (all zeros initially). False if `state`
+ * is NULL or `buf` is invalid.
+ *
+ * # Safety
+ * `state` must be NULL or point to a valid `xg_idle_state` that nothing else
+ * accesses during the call (the caller holds its lock); `buf` must point to
+ * `len` readable bytes (or be NULL with `len` 0).
+ */
+bool xg_mtnet_note_input(struct xg_idle_state *state, const uint8_t *buf, size_t len);
+#endif

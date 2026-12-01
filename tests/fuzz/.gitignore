@@ -12,3 +12,4 @@ timeout-*
 fuzz-*.log
 rust-target/
 fuzz_codec_diff
+fuzz_mtnet_diff

@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-xone-gip = { path = ".." }
+xone-gip = { path = "..", features = ["mtnet"] }
 
 # Not part of the rust/ workspace: cargo-fuzz builds with its own flags.
 [workspace]

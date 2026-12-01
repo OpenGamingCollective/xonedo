@@ -14,28 +14,51 @@ XONE_RUSTC ?= rustc
 xone_rust_target := x86_64-unknown-none
 xone_rust_src := $(wildcard $(src)/rust/xone-gip/src/*.rs)
 
+xone_retpoline := $(or $(CONFIG_MITIGATION_RETPOLINE),$(CONFIG_RETPOLINE))
+xone_rethunk := $(or $(CONFIG_MITIGATION_RETHUNK),$(CONFIG_RETHUNK))
+
+# Straight-line speculation: int3 after ret and indirect jumps, as the
+# kernel's own Rust target does. Only needed when returns and indirect
+# branches aren't all going through thunks already (rustc warns that these
+# features are unstable, so don't ask for them when they change nothing).
+# objtool --sls checks the result either way.
+xone_rust_sls :=
+ifneq ($(or $(CONFIG_MITIGATION_SLS),$(CONFIG_SLS)),)
+ifeq ($(and $(xone_retpoline),$(xone_rethunk)),)
+xone_rust_sls := ,+harden-sls-ijmp,+harden-sls-ret
+endif
+endif
+
+# -Zplt=y: call external functions (memcpy, memcmp) directly, not through
+# the GOT, which retpolines would turn into thunk calls.
+#
 # Code generation must match the kernel's: the same flags the kernel passes to
 # its own Rust code, picked from the kernel's configuration. The mitigation
 # flags are unstable rustc options, hence RUSTC_BOOTSTRAP=1 (the kernel's own
 # Rust build does the same). rustc warns that the prebuilt core library was
 # built without retpolines; that is harmless here because check-symbols.sh
 # guarantees no code from core ends up in the object.
+# xonedo builds the crate with its mtnet feature (idle tracking for
+# xone_mtnet). C files that use those items define XG_MTNET before including
+# the header (not ccflags-y: a ccflags-y=... on the make command line would
+# drop it).
 xone_rustflags := \
 	--edition=2021 --crate-type=lib --crate-name=xone_gip \
+	--cfg 'feature="mtnet"' \
 	--target=$(xone_rust_target) \
 	-Cpanic=abort -Copt-level=2 -Ccodegen-units=1 \
 	-Cdebug-assertions=n -Coverflow-checks=n \
 	-Ccode-model=kernel -Crelocation-model=static -Cno-redzone=y \
-	-Ctarget-cpu=x86-64 \
-	-Ctarget-feature=-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2 \
+	-Ctarget-cpu=x86-64 -Zplt=y \
+	-Ctarget-feature=-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2$(xone_rust_sls) \
 	-Cforce-frame-pointers=y -Cforce-unwind-tables=n -Cembed-bitcode=n \
 	-Dwarnings
 
-ifneq ($(or $(CONFIG_MITIGATION_RETPOLINE),$(CONFIG_RETPOLINE)),)
+ifneq ($(xone_retpoline),)
 xone_rustflags += -Zretpoline-external-thunk \
 	-Cunsafe-allow-abi-mismatch=retpoline,retpoline-external-thunk
 endif
-ifneq ($(or $(CONFIG_MITIGATION_RETHUNK),$(CONFIG_RETHUNK)),)
+ifneq ($(xone_rethunk),)
 xone_rustflags += -Zfunction-return=thunk-extern
 endif
 ifdef CONFIG_CALL_PADDING
@@ -63,3 +86,4 @@ $(obj)/rust/xone_gip_rs.o: $(xone_rust_src) $(src)/rust/Kbuild.rust FORCE
 endif
 
 targets += rust/xone_gip_rs.o
+

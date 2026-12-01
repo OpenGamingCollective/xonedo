@@ -39,6 +39,8 @@ pub mod errno;
 pub mod ffi;
 pub mod frame;
 pub mod header;
+#[cfg(feature = "mtnet")]
+pub mod mtnet;
 pub mod varint;
 
 pub use frame::{next_frame, Frame, Frames};

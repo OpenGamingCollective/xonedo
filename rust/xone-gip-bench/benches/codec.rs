@@ -3,7 +3,8 @@
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use xone_gip::ffi::{xg_header_decode, xg_header_encode, xg_next_frame};
+use xone_gip::ffi::{xg_header_decode, xg_header_encode, xg_mtnet_note_input, xg_next_frame};
+use xone_gip::mtnet::IdleState;
 use xone_gip::{Frame, Frames, Header};
 use xone_gip_bench::*;
 
@@ -133,5 +134,38 @@ fn split(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, decode, encode, split);
+/// xone_mtnet idle tracking on an untouched gamepad's report (the common
+/// case: compared, found idle). Same report each time, so the state stays put.
+fn mtnet(c: &mut Criterion) {
+    let mut g = c.benchmark_group("mtnet_note_input");
+    g.bench_function("c", |b| {
+        let mut client = RefMtnetClient {
+            last_input: 0,
+            idle_off: false,
+            last_report: [0; 64],
+            last_report_len: 0,
+        };
+        unsafe { ref_mtnet_note_input(&mut client, INPUT.as_ptr(), INPUT.len() as u32) };
+        b.iter(|| {
+            unsafe {
+                ref_mtnet_note_input(&mut client, black_box(INPUT.as_ptr()), INPUT.len() as u32)
+            };
+            black_box(client.last_input)
+        })
+    });
+    g.bench_function("rust_ffi", |b| {
+        let mut state = IdleState::default();
+        unsafe { xg_mtnet_note_input(&mut state, INPUT.as_ptr(), INPUT.len()) };
+        b.iter(|| unsafe {
+            black_box(xg_mtnet_note_input(
+                &mut state,
+                black_box(INPUT.as_ptr()),
+                INPUT.len(),
+            ))
+        })
+    });
+    g.finish();
+}
+
+criterion_group!(benches, decode, encode, split, mtnet);
 criterion_main!(benches);

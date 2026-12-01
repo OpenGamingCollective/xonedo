@@ -143,6 +143,34 @@ pub unsafe extern "C" fn xg_next_frame(
     }
 }
 
+/// xonedo only: true if the GIP packets in `buf` (one decrypted radio frame)
+/// show the user doing something, for `xone_mtnet`'s idle poweroff. Updates
+/// the reference report in `*state` (all zeros initially). False if `state`
+/// is NULL or `buf` is invalid.
+///
+/// # Safety
+/// `state` must be NULL or point to a valid `xg_idle_state` that nothing else
+/// accesses during the call (the caller holds its lock); `buf` must point to
+/// `len` readable bytes (or be NULL with `len` 0).
+#[cfg(feature = "mtnet")]
+#[no_mangle]
+pub unsafe extern "C" fn xg_mtnet_note_input(
+    state: *mut crate::mtnet::IdleState,
+    buf: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: NULL or valid and unaliased per the caller's contract.
+    let Some(state) = (unsafe { state.as_mut() }) else {
+        return false;
+    };
+    // SAFETY: forwarded from the caller's contract.
+    let Some(data) = (unsafe { slice(buf, len) }) else {
+        return false;
+    };
+
+    crate::mtnet::note_input(state, data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -87,8 +87,7 @@ Notes:
 
 ## Next candidates
 
-1. `mtnet` feature: one classifier for `mtnet_note_input()` instead of its own header parser (it only looks at
-   the first packet of a coalesced buffer and ignores the chunk flag).
+1. ~~`mtnet` feature: the idle classifier of `mtnet_note_input()`~~ done, see [MTNET.md](MTNET.md).
 2. Chunk reassembly arithmetic (`gip_process_pkt_chunked`, `gip_handle_chunk_acknowledge`,
    `gip_send_remaining_chunks`): Rust state in a C-allocated struct, actions returned to C.
 3. Identify-packet parsing: Rust checks offsets and returns them; C keeps the allocations.
