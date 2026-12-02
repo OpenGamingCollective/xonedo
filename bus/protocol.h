@@ -70,11 +70,11 @@ enum gip_led_mode {
 
 /*
  * struct xg_header (command, options, sequence, packet_length, chunk_offset)
- * is the GIP packet header, defined by the Rust crate in rust/xone-gip.
+ * is the GIP packet header, and struct xg_chunk (header, length) the state of
+ * a chunked transfer, both defined by the Rust crate in rust/xone-gip.
  */
 struct gip_chunk_buffer {
-	struct xg_header header;
-	u32 length;
+	struct xg_chunk info;
 	u8 data[];
 };
 

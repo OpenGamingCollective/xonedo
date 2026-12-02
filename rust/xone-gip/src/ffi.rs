@@ -6,6 +6,7 @@
 //! Every function returns a negative errno on bad arguments instead of
 //! trusting them, and none keeps a pointer after returning.
 
+use crate::chunk::{Acknowledged, Chunk};
 use crate::errno::EINVAL;
 use crate::frame::{self, Frame};
 use crate::header::Header;
@@ -141,6 +142,107 @@ pub unsafe extern "C" fn xg_next_frame(
         Ok(None) => 0,
         Err(err) => err,
     }
+}
+
+/// Starts a chunked transfer from its first header: fills `*out` (the
+/// buffer's `length` is the size of its data) and returns 0, or `-EINVAL` if
+/// the total length is above 0xffff or a pointer is NULL.
+///
+/// # Safety
+/// `first` must be NULL or point to a valid `xg_header`; `out` must be NULL
+/// or point to writable memory for one `xg_chunk`.
+#[no_mangle]
+pub unsafe extern "C" fn xg_chunk_start(first: *const Header, out: *mut Chunk) -> i32 {
+    // SAFETY: NULL or valid per the caller's contract.
+    let Some(first) = (unsafe { first.as_ref() }) else {
+        return -EINVAL;
+    };
+    if out.is_null() {
+        return -EINVAL;
+    }
+
+    match Chunk::start(first) {
+        Ok(chunk) => {
+            // SAFETY: non-NULL and writable per the caller's contract.
+            unsafe { out.write(chunk) };
+            0
+        }
+        Err(err) => err,
+    }
+}
+
+/// Checks a received chunk `*hdr` against the transfer under way (`chunk`
+/// is NULL if there is none).
+///
+/// Returns an `enum xg_chunk_rx` value (>= 0), or `-EPROTO` (data with no
+/// transfer under way), `-EALREADY` (another command), `-EINVAL` (past the
+/// end of the buffer, or `hdr` NULL). On `XG_CHUNK_RX_STORE*` the payload
+/// fits in the buffer at `hdr->chunk_offset`.
+///
+/// # Safety
+/// `chunk` and `hdr` must each be NULL or point to a valid `xg_chunk` and
+/// `xg_header`.
+#[no_mangle]
+pub unsafe extern "C" fn xg_chunk_receive(chunk: *const Chunk, hdr: *const Header) -> i32 {
+    // SAFETY: NULL or valid per the caller's contract.
+    let Some(hdr) = (unsafe { hdr.as_ref() }) else {
+        return -EINVAL;
+    };
+
+    // SAFETY: NULL or valid per the caller's contract.
+    match Chunk::receive(unsafe { chunk.as_ref() }, hdr) {
+        Ok(action) => action as i32,
+        Err(err) => err,
+    }
+}
+
+/// Handles the device's acknowledgment of `command` saying it has received
+/// `acked` bytes of the transfer we're sending (`chunk` is NULL if there is
+/// none).
+///
+/// # Safety
+/// `chunk` must be NULL or point to a valid `xg_chunk`.
+#[no_mangle]
+pub unsafe extern "C" fn xg_chunk_acknowledged(
+    chunk: *const Chunk,
+    command: u8,
+    acked: u16,
+) -> Acknowledged {
+    // SAFETY: NULL or valid per the caller's contract.
+    Chunk::acknowledged(unsafe { chunk.as_ref() }, command, acked)
+}
+
+/// Fills `out` (room for `cap` headers) with the headers of the next chunks
+/// to send from offset `from`, at most 5, and returns how many. The chunk
+/// at offset `h.chunk_offset` is `h.packet_length` bytes long. 0 if `from`
+/// is at the end, or for a NULL pointer.
+///
+/// # Safety
+/// `chunk` must be NULL or point to a valid `xg_chunk`; `out` must point to
+/// `cap` writable `xg_header`s that nothing else accesses during the call.
+#[no_mangle]
+pub unsafe extern "C" fn xg_chunk_headers(
+    chunk: *const Chunk,
+    from: u32,
+    out: *mut Header,
+    cap: usize,
+) -> usize {
+    // SAFETY: NULL or valid per the caller's contract.
+    let Some(chunk) = (unsafe { chunk.as_ref() }) else {
+        return 0;
+    };
+    if out.is_null() || cap > isize::MAX as usize / core::mem::size_of::<Header>() {
+        return 0;
+    }
+
+    // SAFETY: non-NULL, size within isize::MAX, writable and unaliased per
+    // the caller's contract.
+    let out = unsafe { core::slice::from_raw_parts_mut(out, cap) };
+
+    out.iter_mut()
+        .zip(chunk.headers(from))
+        .map(|(slot, hdr)| *slot = hdr)
+        .count()
 }
 
 /// xonedo only: true if the GIP packets in `buf` (one decrypted radio frame)

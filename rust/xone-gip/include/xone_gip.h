@@ -6,6 +6,48 @@
 #include <linux/types.h>
 
 /**
+ * What to do with an acknowledgment of a sent transfer. Exported to C as
+ * `enum xg_chunk_ack`.
+ */
+enum xg_chunk_ack {
+  /**
+   * Not for this transfer, or no transfer under way.
+   */
+  XG_CHUNK_ACK_IGNORE,
+  /**
+   * Send the chunks from the acknowledged length on ([`Chunk::headers`]).
+   */
+  XG_CHUNK_ACK_SEND_MORE,
+  /**
+   * The device has everything: send the empty completion chunk, then free
+   * the buffer.
+   */
+  XG_CHUNK_ACK_DONE,
+};
+
+/**
+ * What to do with a received chunk. Exported to C as `enum xg_chunk_rx`.
+ */
+enum xg_chunk_rx {
+  /**
+   * Drop it: a spurious completion with no transfer under way.
+   */
+  XG_CHUNK_RX_IGNORE,
+  /**
+   * Copy the payload to `chunk_offset` in the buffer.
+   */
+  XG_CHUNK_RX_STORE,
+  /**
+   * Acknowledge the chunk, then copy it like [`Received::Store`].
+   */
+  XG_CHUNK_RX_STORE_AND_ACKNOWLEDGE,
+  /**
+   * Transfer complete: dispatch the whole buffer, then free it.
+   */
+  XG_CHUNK_RX_COMPLETE,
+};
+
+/**
  * A decoded GIP header. Exported to C as `struct xg_header`, which the C
  * code uses directly as its header type.
  */
@@ -53,6 +95,21 @@ struct xg_frame {
    * Client ID taken from the options byte.
    */
   uint8_t client_id;
+};
+
+/**
+ * The fixed part of a transfer buffer, exported to C as `struct xg_chunk`.
+ */
+struct xg_chunk {
+  /**
+   * Header of the first chunk, without `OPT_ACKNOWLEDGE` and
+   * `OPT_CHUNK_START`. The other chunks reuse it.
+   */
+  struct xg_header header;
+  /**
+   * Total length of the transfer: the size of the data that follows.
+   */
+  uint32_t length;
 };
 
 #if defined(XG_MTNET)
@@ -123,6 +180,59 @@ int32_t xg_header_encode(const struct xg_header *hdr, uint8_t *buf, size_t cap);
  * `size_t` and one `xg_frame`.
  */
 int32_t xg_next_frame(const uint8_t *buf, size_t len, size_t *cursor, struct xg_frame *out);
+
+/**
+ * Starts a chunked transfer from its first header: fills `*out` (the
+ * buffer's `length` is the size of its data) and returns 0, or `-EINVAL` if
+ * the total length is above 0xffff or a pointer is NULL.
+ *
+ * # Safety
+ * `first` must be NULL or point to a valid `xg_header`; `out` must be NULL
+ * or point to writable memory for one `xg_chunk`.
+ */
+int32_t xg_chunk_start(const struct xg_header *first, struct xg_chunk *out);
+
+/**
+ * Checks a received chunk `*hdr` against the transfer under way (`chunk`
+ * is NULL if there is none).
+ *
+ * Returns an `enum xg_chunk_rx` value (>= 0), or `-EPROTO` (data with no
+ * transfer under way), `-EALREADY` (another command), `-EINVAL` (past the
+ * end of the buffer, or `hdr` NULL). On `XG_CHUNK_RX_STORE*` the payload
+ * fits in the buffer at `hdr->chunk_offset`.
+ *
+ * # Safety
+ * `chunk` and `hdr` must each be NULL or point to a valid `xg_chunk` and
+ * `xg_header`.
+ */
+int32_t xg_chunk_receive(const struct xg_chunk *chunk, const struct xg_header *hdr);
+
+/**
+ * Handles the device's acknowledgment of `command` saying it has received
+ * `acked` bytes of the transfer we're sending (`chunk` is NULL if there is
+ * none).
+ *
+ * # Safety
+ * `chunk` must be NULL or point to a valid `xg_chunk`.
+ */
+enum xg_chunk_ack xg_chunk_acknowledged(const struct xg_chunk *chunk,
+                                        uint8_t command,
+                                        uint16_t acked);
+
+/**
+ * Fills `out` (room for `cap` headers) with the headers of the next chunks
+ * to send from offset `from`, at most 5, and returns how many. The chunk
+ * at offset `h.chunk_offset` is `h.packet_length` bytes long. 0 if `from`
+ * is at the end, or for a NULL pointer.
+ *
+ * # Safety
+ * `chunk` must be NULL or point to a valid `xg_chunk`; `out` must point to
+ * `cap` writable `xg_header`s that nothing else accesses during the call.
+ */
+size_t xg_chunk_headers(const struct xg_chunk *chunk,
+                        uint32_t from,
+                        struct xg_header *out,
+                        size_t cap);
 
 #if defined(XG_MTNET)
 /**

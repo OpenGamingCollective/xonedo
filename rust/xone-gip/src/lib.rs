@@ -35,6 +35,7 @@
 // `u32::is_multiple_of` needs rustc 1.87; `% 2` works everywhere.
 #![allow(clippy::manual_is_multiple_of)]
 
+pub mod chunk;
 pub mod errno;
 pub mod ffi;
 pub mod frame;
@@ -43,5 +44,6 @@ pub mod header;
 pub mod mtnet;
 pub mod varint;
 
+pub use chunk::Chunk;
 pub use frame::{next_frame, Frame, Frames};
 pub use header::Header;

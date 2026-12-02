@@ -15,13 +15,13 @@
 
 #include "bus.h"
 
-/* max length, even for wireless packets (except audio) */
+/*
+ * Max length, even for wireless packets (except audio), and the number of
+ * chunks sent per acknowledgment. Same values as PKT_MAX_LENGTH and
+ * COALESCE_COUNT in rust/xone-gip/src/chunk.rs, which builds the chunk headers.
+ */
 #define GIP_PKT_MAX_LENGTH 58
-
-/* reliable packet transmission coalesce count */
 #define GIP_PKT_COALESCE_COUNT 5
-
-#define GIP_CHUNK_BUF_MAX_LENGTH 0xffff
 
 #define GIP_BATT_LEVEL GENMASK(1, 0)
 #define GIP_BATT_TYPE GENMASK(3, 2)
@@ -234,9 +234,12 @@ static int gip_init_chunk_buffer(struct gip_client *client,
 				 struct gip_chunk_buffer **buf,
 				 bool is_input)
 {
-	/* offset is total length of all chunks */
-	if (hdr->chunk_offset > GIP_CHUNK_BUF_MAX_LENGTH)
-		return -EINVAL;
+	struct xg_chunk info;
+	int err;
+
+	err = xg_chunk_start(hdr, &info);
+	if (err)
+		return err;
 
 	if (*buf) {
 		gip_err(client, "%s: already initialized (%s)\n", __func__,
@@ -245,17 +248,13 @@ static int gip_init_chunk_buffer(struct gip_client *client,
 		*buf = NULL;
 	}
 
-	*buf = kzalloc(sizeof(**buf) + hdr->chunk_offset, GFP_ATOMIC);
+	*buf = kzalloc(sizeof(**buf) + info.length, GFP_ATOMIC);
 	if (!*buf)
 		return -ENOMEM;
 
-	(*buf)->header = *hdr;
-	/* clear GIP_OPT_ACKNOWLEDGE and GIP_OPT_CHUNK_START */
-	(*buf)->header.options &= ~(GIP_OPT_ACKNOWLEDGE | GIP_OPT_CHUNK_START);
-	(*buf)->length = hdr->chunk_offset;
+	(*buf)->info = info;
 	gip_dbg(client, "%s[%s]: command=0x%02x, length=0x%04x\n", __func__,
-		is_input ? "in" : "out",
-		(*buf)->header.command, (*buf)->length);
+		is_input ? "in" : "out", info.header.command, info.length);
 
 	return 0;
 }
@@ -360,7 +359,7 @@ static int gip_send_pkt(struct gip_client *client,
 	}
 
 	/* the remaining chunks reuse the sequence number of the first one */
-	client->chunk_buf_in->header.sequence = hdr->sequence;
+	client->chunk_buf_in->info.header.sequence = hdr->sequence;
 
 out_unlock:
 	spin_unlock_irqrestore(&client->chunk_in_lock, flags);
@@ -386,7 +385,7 @@ static int gip_acknowledge_pkt(struct gip_client *client,
 	pkt.length = cpu_to_le16(len);
 
 	if ((ack->options & GIP_OPT_CHUNK) && buf)
-		pkt.remaining = cpu_to_le16(buf->length - len);
+		pkt.remaining = cpu_to_le16(buf->info.length - len);
 
 	// gip_dbg(client, "%s: ACME(host) command=0x%02x, length=0x%04x\n",
 	// 	__func__, pkt.command, len);
@@ -1033,29 +1032,19 @@ static int gip_parse_hid_descriptor(struct gip_client *client,
 static int gip_send_remaining_chunks(struct gip_client *client, u32 offset)
 {
 	struct gip_chunk_buffer *buf = client->chunk_buf_in;
-	struct xg_header hdr = buf->header;
-	u32 len = buf->length - offset;
+	struct xg_header hdrs[GIP_PKT_COALESCE_COUNT];
+	size_t i, count;
 	int err;
 
-	gip_dbg(client, "%s: sending chunk 0x%04x/0x%04x/0x%04x\n", __func__,
-		len, hdr.chunk_offset, buf->length);
+	count = xg_chunk_headers(&buf->info, offset, hdrs, ARRAY_SIZE(hdrs));
+	gip_dbg(client, "%s: sending %zu chunks from 0x%04x/0x%04x\n", __func__,
+		count, offset, buf->info.length);
 
-	int coalesce_count = GIP_PKT_COALESCE_COUNT;
-	while (len && coalesce_count) {
-		/* require acknowledgment for last chunk */
-		if (len <= GIP_PKT_MAX_LENGTH)
-			hdr.options |= GIP_OPT_ACKNOWLEDGE;
-
-		hdr.packet_length = min_t(u32, len, GIP_PKT_MAX_LENGTH);
-		hdr.chunk_offset = buf->length - len;
-
-		err = gip_send_pkt_simple(client, &hdr,
-					  buf->data + hdr.chunk_offset);
+	for (i = 0; i < count; i++) {
+		err = gip_send_pkt_simple(client, &hdrs[i],
+					  buf->data + hdrs[i].chunk_offset);
 		if (err)
 			return err;
-
-		len -= hdr.packet_length;
-		coalesce_count--;
 	}
 
 	return 0;
@@ -1066,32 +1055,30 @@ static int gip_handle_chunk_acknowledge(struct gip_client *client,
 					struct gip_pkt_acknowledge *pkt)
 {
 	struct gip_chunk_buffer *buf = client->chunk_buf_in;
+	u16 acked = le16_to_cpu(pkt->length);
 	struct xg_header hdr;
 
-	if (!buf)
+	if (buf)
+		gip_dbg(client, "%s: ACME(dev) cmd=0x%02x/0x%02x, len=0x%04x/0x%04x\n",
+			__func__, pkt->command, buf->info.header.command,
+			acked, buf->info.length);
+
+	switch (xg_chunk_acknowledged(buf ? &buf->info : NULL, pkt->command,
+				      acked)) {
+	case XG_CHUNK_ACK_IGNORE:
 		return 0;
-
-	gip_dbg(client, "%s: ACME(dev) cmd=0x%02x/0x%02x, len=0x%04x/0x%04x\n",
-		__func__, pkt->command, buf->header.command,
-		le16_to_cpu(pkt->length), buf->length);
-
-	/* acknowledgment for different command */
-	if (pkt->command != buf->header.command)
-		return 0;
-
-	/*
-	 * offset comes from the device and may be malicious or invalid
-	 * so sanitize value to prevent buffer overflow.
-	 */
-	if (le16_to_cpu(pkt->length) < buf->length)
-		return gip_send_remaining_chunks(client, le16_to_cpu(pkt->length));
+	case XG_CHUNK_ACK_SEND_MORE:
+		return gip_send_remaining_chunks(client, acked);
+	case XG_CHUNK_ACK_DONE:
+		break;
+	}
 
 	gip_dbg(client, "%s: all chunks sent\n", __func__);
 
 	/* empty chunk signals the completion of the transfer */
-	hdr = buf->header;
+	hdr = buf->info.header;
 	hdr.packet_length = 0;
-	hdr.chunk_offset = buf->length;
+	hdr.chunk_offset = buf->info.length;
 
 	kfree(buf);
 	client->chunk_buf_in = NULL;
@@ -1589,8 +1576,7 @@ static int gip_process_pkt_chunked(struct gip_client *client,
 				   struct xg_header *hdr, void *data)
 {
 	struct gip_chunk_buffer *buf = client->chunk_buf_out;
-	int err;
-	u32 len;
+	int ret;
 
 	gip_dbg(client, "%s: flags=[%s %s %s], offset=0x%04x, length=0x%04x\n",
 		__func__,
@@ -1599,39 +1585,24 @@ static int gip_process_pkt_chunked(struct gip_client *client,
 		hdr->options & GIP_OPT_INTERNAL? "Sys":"...",
 		hdr->chunk_offset, hdr->packet_length);
 
-	if (!buf) {
-		/* older gamepads occasionally send spurious completions */
-		if (!hdr->packet_length)
-			return 0;
-
-		gip_err(client, "%s: buffer not allocated\n", __func__);
-		return -EPROTO;
-	}
-
-	if (hdr->command != buf->header.command) {
-		gip_err(client, "%s: conflicting packet\n", __func__);
-		return -EALREADY;
-	}
-
-	len = hdr->chunk_offset + hdr->packet_length;
-	if (buf->length < len) {
-		gip_err(client, "%s: buffer too small\n", __func__);
-		return -EINVAL;
-	}
-
-	if (hdr->packet_length) {
-		/*
-		 * acknowledge last non-empty chunked packet even when
-		 * not asked in current chunk header
-		 */
-		bool last_chunk = (buf->length == len);
-		if ((hdr->options & GIP_OPT_ACKNOWLEDGE) || last_chunk) {
-			err = gip_acknowledge_pkt(client, hdr);
-			if (err)
-				return err;
-		}
+	ret = xg_chunk_receive(buf ? &buf->info : NULL, hdr);
+	switch (ret) {
+	case XG_CHUNK_RX_IGNORE:
+		return 0;
+	case XG_CHUNK_RX_STORE_AND_ACKNOWLEDGE:
+		ret = gip_acknowledge_pkt(client, hdr);
+		if (ret)
+			return ret;
+		fallthrough;
+	case XG_CHUNK_RX_STORE:
+		/* xg_chunk_receive() checked that the chunk fits */
 		memcpy(buf->data + hdr->chunk_offset, data, hdr->packet_length);
 		return 0;
+	case XG_CHUNK_RX_COMPLETE:
+		break;
+	default:
+		gip_err(client, "%s: invalid chunk: %d\n", __func__, ret);
+		return ret;
 	}
 
 	/*
@@ -1640,10 +1611,10 @@ static int gip_process_pkt_chunked(struct gip_client *client,
 	 * the unregister work may free it at any time.
 	 */
 	client->chunk_buf_out = NULL;
-	err = gip_dispatch_pkt(client, hdr, buf->data, buf->length);
+	ret = gip_dispatch_pkt(client, hdr, buf->data, buf->info.length);
 	kfree(buf);
 
-	return err;
+	return ret;
 }
 
 static int gip_process_pkt(struct gip_client *client,

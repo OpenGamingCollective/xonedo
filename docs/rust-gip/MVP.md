@@ -88,7 +88,7 @@ Notes:
 ## Next candidates
 
 1. ~~`mtnet` feature: the idle classifier of `mtnet_note_input()`~~ done, see [MTNET.md](MTNET.md).
-2. Chunk reassembly arithmetic (`gip_process_pkt_chunked`, `gip_handle_chunk_acknowledge`,
-   `gip_send_remaining_chunks`): Rust state in a C-allocated struct, actions returned to C.
+2. ~~Chunk reassembly arithmetic (`gip_process_pkt_chunked`, `gip_handle_chunk_acknowledge`,
+   `gip_send_remaining_chunks`)~~ done, see [CHUNK.md](CHUNK.md).
 3. Identify-packet parsing: Rust checks offsets and returns them; C keeps the allocations.
 4. aarch64 (`aarch64-unknown-none-softfloat` plus the kernel's branch protection flags).

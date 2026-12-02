@@ -7,6 +7,8 @@ Userspace libFuzzer harnesses (ASan + UBSan) for the code that parses data a dev
 | `fuzz_gip` | `bus/protocol.c` (whole GIP parser: headers, chunking, identify, audio control, acks) | radio frames, host chunked sends, late driver binds; removed clients are freed at once (worst-case timing) |
 | `fuzz_headset_capture` | `gip_headset_copy_capture()` from `driver/headset.c` | microphone packets of any length into ALSA buffers of any legal size |
 | `fuzz_codec_diff` | `rust/xone-gip` (header codec, packet splitting) against `gip_codec_ref.c`, the frozen C code it replaced | any bytes; aborts on the first difference between the two |
+| `fuzz_mtnet_diff` | `rust/xone-gip` `xone_mtnet` idle classifier against `mtnet_activity_ref.c`, the frozen C code it replaced | scripts of single-packet radio frames; aborts on the first difference |
+| `fuzz_chunk_diff` | `rust/xone-gip` chunked transfers (start, receive, acknowledgment, chunks sent) against `chunk_ref.c`, the frozen C code it replaced | scripts of received chunks and acknowledgments on one transfer; aborts on the first difference |
 
 `bus/protocol.c` calls the Rust protocol core, so the fuzzers that build it link `rust/xone-gip` as a host static library
 (built by `cargo`, with libFuzzer coverage and Rust overflow checks on). The Rust crate also has its own

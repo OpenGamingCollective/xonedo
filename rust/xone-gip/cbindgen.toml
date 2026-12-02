@@ -12,15 +12,22 @@ documentation_style = "doxy"
 cpp_compat = false
 
 [export]
-include = ["Header", "Frame", "IdleState"]
+include = ["Header", "Frame", "Chunk", "Received", "Acknowledged", "IdleState"]
 # Constants stay on the Rust side: EINVAL and friends would clash with the
 # kernel's own macros.
-item_types = ["structs", "functions"]
+item_types = ["structs", "enums", "functions"]
 
 [export.rename]
 "Header" = "xg_header"
 "Frame" = "xg_frame"
+"Chunk" = "xg_chunk"
+"Received" = "xg_chunk_rx"
+"Acknowledged" = "xg_chunk_ack"
 "IdleState" = "xg_idle_state"
+
+[enum]
+rename_variants = "ScreamingSnakeCase"
+prefix_with_name = true
 
 [parse]
 parse_deps = false

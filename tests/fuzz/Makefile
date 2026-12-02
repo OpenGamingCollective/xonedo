@@ -4,6 +4,7 @@
 #   make -C tests/fuzz run        fuzz the GIP parser for FUZZ_TIME seconds
 #   make -C tests/fuzz run-diff   fuzz Rust against the old C codec
 #   make -C tests/fuzz run-mtnet  fuzz the Rust mtnet idle classifier against the old C one
+#   make -C tests/fuzz run-chunk  fuzz the Rust chunked-transfer logic against the old C one
 CC ?= clang
 CARGO ?= cargo
 FUZZ_TIME ?= 600
@@ -24,7 +25,7 @@ RUST_SANCOV = -Cpasses=sancov-module \
 	-Cdebug-assertions=y -Coverflow-checks=y
 RUST_LIBS = $(RUST_LIB) -lpthread -ldl -lm
 
-all: fuzz_gip fuzz_headset_capture fuzz_codec_diff fuzz_mtnet_diff
+all: fuzz_gip fuzz_headset_capture fuzz_codec_diff fuzz_mtnet_diff fuzz_chunk_diff
 
 $(RUST_LIB): $(wildcard $(RUST_DIR)/xone-gip/src/*.rs) $(RUST_DIR)/xone-gip/Cargo.toml
 	$(CARGO) rustc --manifest-path $(RUST_DIR)/Cargo.toml -p xone-gip --release \
@@ -42,6 +43,9 @@ fuzz_codec_diff: fuzz_codec_diff.c gip_codec_ref.c gip_codec_ref.h kshim.h $(RUS
 
 fuzz_mtnet_diff: fuzz_mtnet_diff.c mtnet_activity_ref.c mtnet_activity_ref.h kshim.h $(RUST_LIB)
 	$(CC) $(FLAGS) -o $@ fuzz_mtnet_diff.c mtnet_activity_ref.c $(RUST_LIBS)
+
+fuzz_chunk_diff: fuzz_chunk_diff.c chunk_ref.c chunk_ref.h gip_codec_ref.h kshim.h $(RUST_LIB)
+	$(CC) $(FLAGS) -o $@ fuzz_chunk_diff.c chunk_ref.c $(RUST_LIBS)
 
 gen_headset_capture.c: ../../driver/headset.c
 	awk '/^static bool gip_headset_advance_pointer\(/,/^}/' $< > $@
@@ -62,8 +66,12 @@ run-mtnet: fuzz_mtnet_diff
 	mkdir -p corpus/mtnet_diff
 	./fuzz_mtnet_diff -max_total_time=$(FUZZ_TIME) -max_len=4096 corpus/mtnet_diff
 
+run-chunk: fuzz_chunk_diff
+	mkdir -p corpus/chunk_diff
+	./fuzz_chunk_diff -max_total_time=$(FUZZ_TIME) -max_len=4096 corpus/chunk_diff
+
 clean:
-	rm -rf fuzz_gip fuzz_headset_capture fuzz_codec_diff fuzz_mtnet_diff gen_*.c rust-target \
+	rm -rf fuzz_gip fuzz_headset_capture fuzz_codec_diff fuzz_mtnet_diff fuzz_chunk_diff gen_*.c rust-target \
 		crash-* leak-* oom-* timeout-*
 
-.PHONY: all run run-diff run-mtnet clean
+.PHONY: all run run-diff run-mtnet run-chunk clean

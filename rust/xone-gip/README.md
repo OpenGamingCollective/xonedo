@@ -4,9 +4,10 @@ The Gaming Input Protocol (GIP) core of the xone/xonedo drivers, in Rust: `#![no
 allocation, no global state, no locks. Transport-agnostic: it works on the bytes any transport (wired USB,
 `xone_dongle`, `xone_mtnet`) hands to `gip_process_buffer()`.
 
-Currently it does header encoding/decoding and the splitting of received buffers into packets, and (`mtnet`
-feature) `xone_mtnet`'s idle-activity classification. The rest of `bus/protocol.c` (chunk reassembly, packet
-handlers, identify parsing) is still C.
+Currently it does header encoding/decoding, the splitting of received buffers into packets, the checks and
+arithmetic of chunked transfers, and (`mtnet` feature) `xone_mtnet`'s idle-activity classification. The rest of
+`bus/protocol.c` (packet handlers, identify parsing, and the buffers, copies and sending of chunked transfers) is
+still C.
 
 ## How it's built into the module
 
@@ -23,6 +24,12 @@ int32_t xg_header_decode(const uint8_t *buf, size_t len, struct xg_header *out);
 size_t  xg_header_len(const struct xg_header *hdr);
 int32_t xg_header_encode(const struct xg_header *hdr, uint8_t *buf, size_t cap);
 int32_t xg_next_frame(const uint8_t *buf, size_t len, size_t *cursor, struct xg_frame *out);
+
+/* chunked transfers: C owns the buffer (struct xg_chunk + data) and does what these return */
+int32_t xg_chunk_start(const struct xg_header *first, struct xg_chunk *out);
+int32_t xg_chunk_receive(const struct xg_chunk *chunk, const struct xg_header *hdr); /* enum xg_chunk_rx or -errno */
+enum xg_chunk_ack xg_chunk_acknowledged(const struct xg_chunk *chunk, uint8_t command, uint16_t acked);
+size_t  xg_chunk_headers(const struct xg_chunk *chunk, uint32_t from, struct xg_header *out, size_t cap);
 ```
 
 `struct xg_header` is the header type `bus/protocol.c` uses everywhere. With the `mtnet` feature there is also
@@ -34,7 +41,8 @@ int32_t xg_next_frame(const uint8_t *buf, size_t len, size_t *cursor, struct xg_
 
 The codec matches the C code it replaced byte for byte, quirks included (see the `**Quirk**` notes in the
 sources), with one intended difference: chunked headers always carry their offset. `tests/fuzz/fuzz_codec_diff`
-checks this against a frozen copy of that C code, and `tests/fuzz/fuzz_mtnet_diff` does the same for the mtnet
+checks this against a frozen copy of that C code, `tests/fuzz/fuzz_chunk_diff` does the same for chunked
+transfers, and `tests/fuzz/fuzz_mtnet_diff` for the mtnet
 classifier on single, correctly flagged packets (where the old code was right; `src/mtnet.rs` lists what changed).
 Any change of behavior should be its own commit, with the oracle updated on purpose.
 
