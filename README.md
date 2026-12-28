@@ -10,6 +10,9 @@
 `xonedo` is a Linux kernel driver for Xbox One and Xbox Series X|S accessories using the Xbox Wireless Dongle.
 
 > [!NOTE]
+> Upstream [`dlundqvist/xone`](https://github.com/dlundqvist/xone) now supports a dongle-only mode (`XONE_WIRED=0`, `install.sh --dongle-only`, or `make install-dongle`) that omits `xone_wired` and keeps the in-tree `xpad` driver enabled. New users and packagers can use `dlundqvist/xone` directly instead of this fork.
+
+> [!NOTE]
 > The original project is in maintance mode, please refer to this one for updates and issues.
 > 
 > Huge thanks to medusalix for all the work and creating this driver!
